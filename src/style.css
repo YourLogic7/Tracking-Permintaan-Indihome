@@ -186,6 +186,7 @@ h1, h2, p { margin-top: 0; }
 .voice-note-send-button svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.8; }
 .voice-note-send-button:disabled { cursor: not-allowed; opacity: .5; }
 .message-form { display: flex; align-items: center; gap: 10px; padding: 13px; border-top: 1px solid #edf1f6; }
+.message-camera-voice-controls { display: flex; flex: none; align-items: center; gap: 5px; }
 .message-form input { flex: 1; min-width: 0; height: 41px; padding: 0 13px; border: 1px solid #e8edf4; border-radius: 7px; }
 .photo-button, .camera-button, .voice-button { position: relative; display: grid; width: 38px; height: 38px; flex: none; place-items: center; border: 1px solid #e8edf4; border-radius: 7px; color: var(--accent); background: white; cursor: pointer; }
 .sticker-button { display: grid; width: 38px; height: 38px; flex: none; place-items: center; border: 1px solid #e8edf4; border-radius: 7px; color: var(--accent); background: white; font-size: 21px; cursor: pointer; }

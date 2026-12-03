@@ -1700,44 +1700,46 @@ function App() {
                     onChange={handleImageSelection}
                   />
                 </label>
-                <button
-                  className="camera-button"
-                  type="button"
-                  aria-label="Buka kamera"
-                  title="Buka kamera"
-                  disabled={sending || preparingImage || preparingVoice || voiceRecording || clearingChat}
-                  onClick={() => {
-                    setCameraFacingMode("environment");
-                    setCameraOpen(true);
-                  }}
-                >
-                  <svg viewBox="0 0 24 24" aria-hidden="true">
-                    <path d="M4 7h3l1.5-2h7L17 7h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1Z" />
-                    <circle cx="12" cy="13" r="3.5" />
-                  </svg>
-                </button>
-                <button
-                  className={`voice-button${voiceRecording ? " is-recording" : ""}`}
-                  type="button"
-                  aria-label={voiceRecording ? "Hentikan rekaman suara" : "Rekam pesan suara"}
-                  title={voiceRecording ? "Hentikan rekaman suara" : "Rekam pesan suara"}
-                  disabled={sending || preparingImage || preparingVoice || clearingChat || Boolean(voiceNote && !voiceRecording) || Boolean(chatImage && !voiceRecording)}
-                  onClick={() => voiceRecording ? stopVoiceRecording() : void startVoiceRecording()}
-                >
-                  {voiceRecording ? (
-                    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1" /></svg>
-                  ) : (
+                <div className="message-camera-voice-controls">
+                  <button
+                    className="camera-button"
+                    type="button"
+                    aria-label="Buka kamera"
+                    title="Buka kamera"
+                    disabled={sending || preparingImage || preparingVoice || voiceRecording || clearingChat}
+                    onClick={() => {
+                      setCameraFacingMode("environment");
+                      setCameraOpen(true);
+                    }}
+                  >
                     <svg viewBox="0 0 24 24" aria-hidden="true">
-                      <rect x="9" y="3" width="6" height="12" rx="3" />
-                      <path d="M5 11a7 7 0 0 0 14 0M12 18v3m-4 0h8" />
+                      <path d="M4 7h3l1.5-2h7L17 7h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1Z" />
+                      <circle cx="12" cy="13" r="3.5" />
                     </svg>
+                  </button>
+                  <button
+                    className={`voice-button${voiceRecording ? " is-recording" : ""}`}
+                    type="button"
+                    aria-label={voiceRecording ? "Hentikan rekaman suara" : "Rekam pesan suara"}
+                    title={voiceRecording ? "Hentikan rekaman suara" : "Rekam pesan suara"}
+                    disabled={sending || preparingImage || preparingVoice || clearingChat || Boolean(voiceNote && !voiceRecording) || Boolean(chatImage && !voiceRecording)}
+                    onClick={() => voiceRecording ? stopVoiceRecording() : void startVoiceRecording()}
+                  >
+                    {voiceRecording ? (
+                      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1" /></svg>
+                    ) : (
+                      <svg viewBox="0 0 24 24" aria-hidden="true">
+                        <rect x="9" y="3" width="6" height="12" rx="3" />
+                        <path d="M5 11a7 7 0 0 0 14 0M12 18v3m-4 0h8" />
+                      </svg>
+                    )}
+                  </button>
+                  {voiceRecording && (
+                    <span className="voice-recording-status" role="status">
+                      {`${String(Math.floor(voiceRecordingSeconds / 60)).padStart(2, "0")}:${String(voiceRecordingSeconds % 60).padStart(2, "0")}`}
+                    </span>
                   )}
-                </button>
-                {voiceRecording && (
-                  <span className="voice-recording-status" role="status">
-                    {`${String(Math.floor(voiceRecordingSeconds / 60)).padStart(2, "0")}:${String(voiceRecordingSeconds % 60).padStart(2, "0")}`}
-                  </span>
-                )}
+                </div>
                 <input
                   aria-label="Tulis pesan"
                   placeholder={preparingImage ? "Menyiapkan foto..." : preparingVoice ? "Menyiapkan pesan suara..." : "Tulis pesan..."}
