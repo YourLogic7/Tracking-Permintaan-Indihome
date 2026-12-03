@@ -815,7 +815,10 @@ function App() {
 
   async function clearChat() {
     if (clearingChat || sending || deletingMessageId || savingEditId) return;
-    if (!window.confirm("Hapus seluruh riwayat chat untuk semua pengguna? Foto akan tetap tersimpan di Foto ruang chat.")) return;
+    const confirmation = isAdmin
+      ? "Hapus riwayat pesan dari database untuk semua pengguna? Foto akan tetap tersimpan di Foto ruang chat."
+      : "Kosongkan ruang chat hanya untuk akun Anda? Pesan tetap dapat dibaca admin dan pengguna lain. Foto tetap tersedia di Foto ruang chat.";
+    if (!window.confirm(confirmation)) return;
 
     messagesRequestId.current += 1;
     setClearingChat(true);
@@ -824,9 +827,7 @@ function App() {
       const response = await fetch("/api/messages", { method: "DELETE" });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "Riwayat chat tidak dapat dihapus.");
-      setMessages((current) => current.filter((message) => (
-        message.imageType === "image/jpeg" && message.messageType !== "sticker"
-      )));
+      setMessages([]);
       setReplyingTo(null);
       setEditingMessageId(null);
       setEditDraft("");

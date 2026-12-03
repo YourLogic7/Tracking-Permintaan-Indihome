@@ -15,10 +15,11 @@ export default api(async (req, res) => {
   }
 
   const { messages, users, stickers } = await getCollections();
+  let account;
   if (!isAdmin) {
-    const account = await users.findOne(
+    account = await users.findOne(
       { _id: new ObjectId(session.userId) },
-      { projection: { _id: 1, authVersion: 1 } },
+      { projection: { _id: 1, authVersion: 1, chatClearedAt: 1 } },
     );
     if (!account || (account.authVersion || 0) !== session.authVersion) {
       return sendJson(res, 401, { error: "Sesi akun tidak lagi aktif. Silakan masuk kembali." });
@@ -55,6 +56,19 @@ export default api(async (req, res) => {
       return sendJson(res, 200, { ok: true, deletedId: messageId });
     }
 
+    if (!isAdmin) {
+      const result = await users.updateOne(
+        { _id: new ObjectId(session.userId) },
+        { $set: { chatClearedAt: new Date() } },
+      );
+      if (!result.matchedCount) return sendJson(res, 401, { error: "Akun tidak ditemukan. Silakan masuk kembali." });
+      return sendJson(res, 200, { ok: true, clearedForUser: true });
+    }
+
+    await messages.updateMany(
+      { imageType: "image/jpeg", messageType: { $ne: "sticker" } },
+      { $set: { hiddenFromChat: true } },
+    );
     const result = await messages.deleteMany({
       $or: [
         { imageType: { $ne: "image/jpeg" } },
@@ -138,9 +152,15 @@ export default api(async (req, res) => {
       });
     }
 
+    const messageFilter = { hiddenFromChat: { $ne: true } };
+    if (!isAdmin && account.chatClearedAt) {
+      messageFilter.createdAt = { $gt: account.chatClearedAt };
+    }
     const query = messages
-      .find({}, { projection: { senderId: 1, username: 1,       text: 1,
-      username: 1, imageType: 1, messageType: 1, createdAt: 1, editedAt: 1, replyTo: 1, readBy: 1 } })
+      .find(
+        messageFilter,
+        { projection: { senderId: 1, username: 1, text: 1, imageType: 1, messageType: 1, createdAt: 1, editedAt: 1, replyTo: 1, readBy: 1 } },
+      )
       .sort({ createdAt: -1, _id: -1 });
     if (!isAdmin) query.limit(50);
     const recent = await query.toArray();
