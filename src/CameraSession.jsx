@@ -11,20 +11,21 @@ async function postCamera(body) {
   return data;
 }
 
-function CameraSession({ session, isAdmin, onClose }) {
+function CameraSession({ session, isAdmin, currentUserId, onClose }) {
   const participantRole = isAdmin ? "admin" : "user";
   const initiatorRole = session.initiatorRole || "admin";
-  const isInitiator = participantRole === initiatorRole;
+  const isInitiator = session.callerId
+    ? session.callerId === currentUserId
+    : participantRole === initiatorRole;
+  const peerUsername = session.callerId
+    ? isInitiator ? session.calleeUsername : session.callerUsername
+    : isAdmin ? session.username : "admin";
   const [remoteStream, setRemoteStream] = useState(null);
   const [localStream, setLocalStream] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [connectionStatus, setConnectionStatus] = useState(
-    session.mode === "video" && initiatorRole === "user" && isAdmin
-      ? "Menunggu video dari user..."
-      : session.mode === "video" && initiatorRole === "user"
-        ? "Menunggu video dari admin..."
-        : "Menunggu video dari user...",
+    session.mode === "video" ? `Menunggu video dari ${peerUsername}...` : "Menunggu video dari user...",
   );
   const remoteVideoRef = useRef(null);
   const localVideoRef = useRef(null);
@@ -152,7 +153,10 @@ function CameraSession({ session, isAdmin, onClose }) {
         }
         for (const signal of data.signals) {
           cursorRef.current = signal.id;
-          if (signal.senderRole !== participantRole) {
+          const isOwnSignal = signal.senderId
+            ? signal.senderId === currentUserId
+            : signal.senderRole === participantRole;
+          if (!isOwnSignal) {
             await handleSignal(signal, peer);
           }
         }
@@ -285,9 +289,7 @@ function CameraSession({ session, isAdmin, onClose }) {
   }
 
   const title = session.mode === "video"
-    ? isInitiator
-      ? isAdmin ? `Video call · ${session.username}` : "Video call ke admin"
-      : isAdmin ? `Undangan video call · ${session.username}` : "Undangan video call"
+    ? `${isInitiator ? "Video call" : "Undangan video call"} · ${peerUsername}`
     : isAdmin ? `Kamera depan · ${session.username}` : "Permintaan akses kamera depan";
 
   return (
@@ -297,10 +299,10 @@ function CameraSession({ session, isAdmin, onClose }) {
           <strong>{title}</strong>
           <small>
             {session.status === "requested" && isInitiator && (session.mode === "video"
-              ? `Menunggu ${isAdmin ? "user" : "admin"} menerima panggilan.`
+              ? `Menunggu ${peerUsername} menerima panggilan.`
               : "Menunggu persetujuan user.")}
             {session.status === "requested" && !isInitiator && (session.mode === "video"
-              ? `${isAdmin ? "User" : "Admin"} mengundang Anda untuk panggilan video dan suara. Kamera dan mikrofon belum aktif.`
+              ? `${session.callerUsername || "Pengguna"} mengundang Anda untuk panggilan video dan suara. Kamera dan mikrofon belum aktif.`
               : "Admin meminta akses kamera. Kamera belum aktif.")}
             {["accepted", "active"].includes(session.status) && isAdmin && connectionStatus}
             {["accepted", "active"].includes(session.status) && !isAdmin && (session.mode === "video"
@@ -322,7 +324,7 @@ function CameraSession({ session, isAdmin, onClose }) {
               className="camera-video"
               autoPlay
               playsInline
-              aria-label={`Video ${isAdmin ? session.username : "admin"}`}
+              aria-label={`Video ${peerUsername}`}
             />
           )}
           {session.mode === "video" && localStream && (

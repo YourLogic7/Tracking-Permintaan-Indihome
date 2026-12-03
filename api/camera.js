@@ -15,6 +15,10 @@ function publicSession(cameraSession) {
     username: cameraSession.username,
     mode: cameraSession.mode || "camera",
     initiatorRole: cameraSession.initiatorRole || "admin",
+    callerId: cameraSession.callerId,
+    calleeId: cameraSession.calleeId,
+    callerUsername: cameraSession.callerUsername,
+    calleeUsername: cameraSession.calleeUsername,
     status: cameraSession.status,
     createdAt: cameraSession.createdAt,
   };
@@ -95,8 +99,10 @@ export default api(async (req, res) => {
       if (!ObjectId.isValid(sessionId)) return sendJson(res, 400, { error: "Sesi kamera tidak valid." });
       let cameraSession = await cameraSessions.findOne({ _id: new ObjectId(sessionId) });
       const isParticipant = cameraSession && (
-        (isAdmin && cameraSession.adminId === session.userId) ||
-        (!isAdmin && cameraSession.targetUserId === session.userId)
+        cameraSession.callerId
+          ? cameraSession.callerId === session.userId || cameraSession.calleeId === session.userId
+          : (isAdmin && cameraSession.adminId === session.userId) ||
+            (!isAdmin && cameraSession.targetUserId === session.userId)
       );
       if (!isParticipant) return sendJson(res, 404, { error: "Sesi kamera tidak ditemukan." });
 
@@ -124,6 +130,7 @@ export default api(async (req, res) => {
           .map((signal) => ({
             id: signal._id.toString(),
             senderRole: signal.senderRole,
+            senderId: signal.senderId,
             type: signal.type,
             data: signal.data,
           })),
@@ -132,15 +139,25 @@ export default api(async (req, res) => {
 
     const now = new Date();
     const recentClosed = new Date(now.getTime() - CLOSED_TTL_MS);
-    const filter = isAdmin
+    const participants = isAdmin
       ? { adminId: session.userId }
-      : { targetUserId: session.userId };
+      : {
+        $or: [
+          { targetUserId: session.userId },
+          { callerId: session.userId },
+          { calleeId: session.userId },
+        ],
+      };
     const cameraSessionList = await cameraSessions
       .find({
-        ...filter,
-        $or: [
-          { status: { $in: ACTIVE_STATUSES }, expiresAt: { $gt: now } },
-          { status: { $in: ["rejected", "ended"] }, endedAt: { $gt: recentClosed } },
+        $and: [
+          participants,
+          {
+            $or: [
+              { status: { $in: ACTIVE_STATUSES }, expiresAt: { $gt: now } },
+              { status: { $in: ["rejected", "ended"] }, endedAt: { $gt: recentClosed } },
+            ],
+          },
         ],
       })
       .sort({ createdAt: -1 })
@@ -155,44 +172,72 @@ export default api(async (req, res) => {
   const action = body.action;
   const now = new Date();
 
-  if (action === "request" || action === "call") {
-    if (!isAdmin && action !== "call") {
-      return sendJson(res, 403, { error: "Hanya admin yang dapat meminta akses kamera." });
+  if (action === "request") {
+    if (!isAdmin) return sendJson(res, 403, { error: "Hanya admin yang dapat meminta akses kamera." });
+    if (typeof body.targetUserId !== "string" || !ObjectId.isValid(body.targetUserId)) {
+      return sendJson(res, 400, { error: "Akun pengguna tidak valid." });
     }
-
-    let targetUserId;
-    let targetUsername;
-    if (isAdmin) {
-      if (typeof body.targetUserId !== "string" || !ObjectId.isValid(body.targetUserId)) {
-        return sendJson(res, 400, { error: "Akun pengguna tidak valid." });
-      }
-      const target = await users.findOne(
-        { _id: new ObjectId(body.targetUserId) },
-        { projection: { username: 1 } },
-      );
-      if (!target) return sendJson(res, 404, { error: "Akun pengguna tidak ditemukan." });
-      targetUserId = body.targetUserId;
-      targetUsername = target.username;
-    } else {
-      targetUserId = session.userId;
-      targetUsername = session.username;
-    }
-    const adminId = isAdmin ? session.userId : "admin";
-
+    const target = await users.findOne(
+      { _id: new ObjectId(body.targetUserId) },
+      { projection: { username: 1 } },
+    );
+    if (!target) return sendJson(res, 404, { error: "Akun pengguna tidak ditemukan." });
     const existing = await cameraSessions.findOne({
       $or: [
-        { adminId, status: { $in: ACTIVE_STATUSES }, expiresAt: { $gt: now } },
-        { targetUserId, status: { $in: ACTIVE_STATUSES }, expiresAt: { $gt: now } },
+        { adminId: session.userId, status: { $in: ACTIVE_STATUSES }, expiresAt: { $gt: now } },
+        { targetUserId: body.targetUserId, status: { $in: ACTIVE_STATUSES }, expiresAt: { $gt: now } },
+        { callerId: body.targetUserId, status: { $in: ACTIVE_STATUSES }, expiresAt: { $gt: now } },
+        { calleeId: body.targetUserId, status: { $in: ACTIVE_STATUSES }, expiresAt: { $gt: now } },
       ],
     });
     if (existing) return sendJson(res, 409, { error: "Sudah ada permintaan atau sesi kamera yang masih aktif." });
 
     const cameraSession = {
-      adminId,
-      targetUserId,
-      username: targetUsername,
-      mode: action === "call" ? "video" : "camera",
-      initiatorRole: session.role,
+      adminId: session.userId,
+      targetUserId: body.targetUserId,
+      username: target.username,
+      mode: "camera",
+      initiatorRole: "admin",
+      status: "requested",
+      signals: [],
+      createdAt: now,
+      expiresAt: new Date(now.getTime() + REQUEST_TTL_MS),
+    };
+    const result = await cameraSessions.insertOne(cameraSession);
+    return sendJson(res, 201, { session: publicSession({ ...cameraSession, _id: result.insertedId }) });
+  }
+
+  if (action === "call") {
+    if (isAdmin) return sendJson(res, 403, { error: "Video call hanya tersedia antar pengguna." });
+    if (typeof body.targetUserId !== "string" || !ObjectId.isValid(body.targetUserId) || body.targetUserId === session.userId) {
+      return sendJson(res, 400, { error: "Pilih akun pengguna lain untuk video call." });
+    }
+    const target = await users.findOne(
+      { _id: new ObjectId(body.targetUserId) },
+      { projection: { username: 1 } },
+    );
+    if (!target) return sendJson(res, 404, { error: "Akun pengguna tidak ditemukan." });
+
+    const activeQuery = { status: { $in: ACTIVE_STATUSES }, expiresAt: { $gt: now } };
+    const existing = await cameraSessions.findOne({
+      $or: [
+        { callerId: session.userId, ...activeQuery },
+        { calleeId: session.userId, ...activeQuery },
+        { callerId: body.targetUserId, ...activeQuery },
+        { calleeId: body.targetUserId, ...activeQuery },
+        { targetUserId: { $in: [session.userId, body.targetUserId] }, ...activeQuery },
+      ],
+    });
+    if (existing) return sendJson(res, 409, { error: "Salah satu pengguna sedang memiliki sesi kamera atau video call aktif." });
+
+    const cameraSession = {
+      callerId: session.userId,
+      callerUsername: session.username,
+      calleeId: body.targetUserId,
+      calleeUsername: target.username,
+      username: target.username,
+      mode: "video",
+      initiatorRole: "user",
       status: "requested",
       signals: [],
       createdAt: now,
@@ -208,15 +253,18 @@ export default api(async (req, res) => {
   const cameraId = new ObjectId(body.sessionId);
   const cameraSession = await cameraSessions.findOne({ _id: cameraId });
   if (!cameraSession) return sendJson(res, 404, { error: "Sesi kamera tidak ditemukan." });
-  const isParticipant = (
-    (isAdmin && cameraSession.adminId === session.userId) ||
-    (!isAdmin && cameraSession.targetUserId === session.userId)
-  );
+  const isParticipant = cameraSession.callerId
+    ? cameraSession.callerId === session.userId || cameraSession.calleeId === session.userId
+    : (isAdmin && cameraSession.adminId === session.userId) ||
+      (!isAdmin && cameraSession.targetUserId === session.userId);
   if (!isParticipant) return sendJson(res, 403, { error: "Anda tidak memiliki akses ke sesi kamera ini." });
 
   if (action === "accept" || action === "reject") {
     const initiatorRole = cameraSession.initiatorRole || "admin";
-    if (session.role === initiatorRole || cameraSession.status !== "requested" || cameraSession.expiresAt <= now) {
+    const isCaller = cameraSession.callerId
+      ? cameraSession.callerId === session.userId
+      : session.role === initiatorRole;
+    if (isCaller || cameraSession.status !== "requested" || cameraSession.expiresAt <= now) {
       return sendJson(res, 409, { error: "Permintaan kamera sudah tidak aktif." });
     }
     const status = action === "accept" ? "accepted" : "rejected";
@@ -249,9 +297,12 @@ export default api(async (req, res) => {
       return sendJson(res, 409, { error: "Sesi kamera tidak menerima sinyal." });
     }
     const initiatorRole = cameraSession.initiatorRole || "admin";
+    const isCaller = cameraSession.callerId
+      ? cameraSession.callerId === session.userId
+      : session.role === initiatorRole;
     if (
-      (body.type === "offer" && session.role !== initiatorRole) ||
-      (body.type === "answer" && session.role === initiatorRole)
+      (body.type === "offer" && !isCaller) ||
+      (body.type === "answer" && isCaller)
     ) {
       return sendJson(res, 403, { error: "Jenis sinyal tidak diizinkan." });
     }
@@ -267,6 +318,7 @@ export default api(async (req, res) => {
     const signal = {
       _id: new ObjectId(),
       senderRole: session.role,
+      senderId: session.userId,
       type: body.type,
       data: body.data,
       createdAt: now,

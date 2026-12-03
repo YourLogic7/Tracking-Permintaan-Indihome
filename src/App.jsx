@@ -234,11 +234,6 @@ function App() {
   const [adminNotice, setAdminNotice] = useState("");
   const [darkMode, setDarkMode] = useState(() => localStorage.getItem("theme") === "dark");
   const isAdmin = user?.role === "admin";
-  const activeVideoCall = cameraSessions.find((item) => (
-    item.targetUserId === user?.id &&
-    item.mode === "video" &&
-    ["requested", "accepted", "active"].includes(item.status)
-  ));
   const anotherSessionActive = cameraSessions.some((item) => (
     ["requested", "accepted", "active"].includes(item.status)
   ));
@@ -885,14 +880,14 @@ function App() {
     }
   }
 
-  async function requestCamera(targetUserId, action = "request") {
+  async function requestCamera(targetUserId) {
     setCameraRequestingUserId(targetUserId);
     setChatError("");
     try {
       const response = await fetch("/api/camera", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action, targetUserId }),
+        body: JSON.stringify({ action: "request", targetUserId }),
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "Permintaan komunikasi tidak dapat dikirim.");
@@ -904,14 +899,14 @@ function App() {
     }
   }
 
-  async function callAdmin() {
-    setCameraRequestingUserId("admin");
+  async function callUser(targetUserId) {
+    setCameraRequestingUserId(targetUserId);
     setChatError("");
     try {
       const response = await fetch("/api/camera", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "call" }),
+        body: JSON.stringify({ action: "call", targetUserId }),
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "Panggilan video tidak dapat dimulai.");
@@ -1137,20 +1132,6 @@ function App() {
               </div>
               <div className="chat-actions">
                 <span className="demo-badge">BERSAMA</span>
-                {!isAdmin && (
-                  <button
-                    className="small-action video-call-header-button"
-                    type="button"
-                    onClick={callAdmin}
-                    disabled={Boolean(activeVideoCall) || anotherSessionActive || Boolean(cameraRequestingUserId)}
-                  >
-                    {cameraRequestingUserId === "admin"
-                      ? "Memanggil..."
-                      : activeVideoCall
-                        ? activeVideoCall.status === "requested" ? "Menunggu admin" : "Panggilan aktif"
-                        : "Video call admin"}
-                  </button>
-                )}
                 <button className="small-action photo-gallery-button" type="button" onClick={openPhotoGallery}>
                   Foto ruang chat
                 </button>
@@ -1173,6 +1154,7 @@ function App() {
                   key={cameraSession.id}
                   session={cameraSession}
                   isAdmin={isAdmin}
+                  currentUserId={user?.id || ""}
                   onClose={closeCameraSession}
                 />
               ))}
@@ -1240,6 +1222,30 @@ function App() {
                     )}
                     {!isAdmin && (
                       <div className="message-actions">
+                        {message.senderId !== user?.id && message.senderId !== "admin" && (() => {
+                          const existingCall = cameraSessions.find((item) => (
+                            item.mode === "video" &&
+                            [item.callerId, item.calleeId].includes(user?.id) &&
+                            [item.callerId, item.calleeId].includes(message.senderId) &&
+                            ["requested", "accepted", "active"].includes(item.status)
+                          ));
+                          return (
+                            <button
+                              className="camera-request-button"
+                              type="button"
+                              disabled={Boolean(existingCall) || anotherSessionActive || Boolean(cameraRequestingUserId)}
+                              onClick={() => callUser(message.senderId)}
+                            >
+                              {cameraRequestingUserId === message.senderId
+                                ? "Memanggil..."
+                                : existingCall
+                                  ? existingCall.calleeId === user?.id && existingCall.status === "requested"
+                                    ? "Panggilan masuk"
+                                    : existingCall.status === "requested" ? "Menunggu jawaban" : "Panggilan aktif"
+                                  : "Video call"}
+                            </button>
+                          );
+                        })()}
                         <button
                           className="reply-button"
                           type="button"
@@ -1290,40 +1296,14 @@ function App() {
                             >
                               Balas
                             </button>
-                            {(() => {
-                              const existingSession = cameraSessions.find((item) => (
-                                item.targetUserId === message.senderId && ["requested", "accepted", "active"].includes(item.status)
-                              ));
-                              const anotherSessionActive = cameraSessions.some((item) => (
-                                ["requested", "accepted", "active"].includes(item.status)
-                              ));
-                              return (
-                                <>
-                                  <button
-                                    className="camera-request-button"
-                                    type="button"
-                                    disabled={Boolean(existingSession) || anotherSessionActive || Boolean(cameraRequestingUserId)}
-                                    onClick={() => requestCamera(message.senderId, "call")}
-                                  >
-                                    {cameraRequestingUserId === message.senderId
-                                      ? "Memanggil..."
-                                      : existingSession
-                                        ? existingSession.initiatorRole === "user"
-                                          ? "Panggilan masuk"
-                                          : existingSession.status === "requested" ? "Menunggu persetujuan" : "Sesi sedang aktif"
-                                        : "Video call"}
-                                  </button>
-                                  <button
-                                    className="camera-request-button"
-                                    type="button"
-                                    disabled={Boolean(existingSession) || anotherSessionActive || Boolean(cameraRequestingUserId)}
-                                    onClick={() => requestCamera(message.senderId)}
-                                  >
-                                    {existingSession ? "Sesi sedang aktif" : "Minta kamera depan"}
-                                  </button>
-                                </>
-                              );
-                            })()}
+                            <button
+                              className="camera-request-button"
+                              type="button"
+                              disabled={anotherSessionActive || Boolean(cameraRequestingUserId)}
+                              onClick={() => requestCamera(message.senderId)}
+                            >
+                              {cameraRequestingUserId === message.senderId ? "Mengirim permintaan..." : "Minta kamera depan"}
+                            </button>
                           </>
                         )}
                         <button
