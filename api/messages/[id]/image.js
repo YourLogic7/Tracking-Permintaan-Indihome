@@ -33,9 +33,16 @@ export default api(async (req, res) => {
 
   const message = await messages.findOne(
     { _id: new ObjectId(req.query.id) },
-    { projection: { imageData: 1, imageType: 1 } },
+    { projection: { imageData: 1, imageType: 1, messageType: 1, hiddenFromUsers: 1, hiddenFromGalleryForUsers: 1 } },
   );
-  if (!message?.imageData || message.imageType !== "image/jpeg") {
+  if (
+    !message?.imageData ||
+    message.imageType !== "image/jpeg" ||
+    (!isAdmin && (
+      message.hiddenFromGalleryForUsers ||
+      (message.messageType === "sticker" && message.hiddenFromUsers)
+    ))
+  ) {
     res.status(404).json({ error: "Foto tidak ditemukan." });
     return;
   }

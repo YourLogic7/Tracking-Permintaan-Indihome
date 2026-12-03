@@ -26,18 +26,40 @@ export default api(async (req, res) => {
     }
   }
   if (req.method === "DELETE") {
-    const { messageId, photoId } = readBody(req);
+    const { messageId, photoId, clearPhotos } = readBody(req);
+    if (clearPhotos === true) {
+      const photoFilter = {
+        imageType: "image/jpeg",
+        messageType: { $ne: "sticker" },
+      };
+      if (isAdmin) {
+        const result = await messages.deleteMany(photoFilter);
+        return sendJson(res, 200, { ok: true, deletedCount: result.deletedCount });
+      }
+      const result = await messages.updateMany(photoFilter, {
+        $set: { hiddenFromUsers: true, hiddenFromGalleryForUsers: true },
+      });
+      return sendJson(res, 200, { ok: true, hiddenCount: result.modifiedCount });
+    }
     if (photoId !== undefined) {
       if (typeof photoId !== "string" || !ObjectId.isValid(photoId)) {
         return sendJson(res, 400, { error: "Foto yang akan dihapus tidak valid." });
       }
-      const result = await messages.deleteOne({
+      const photoFilter = {
         _id: new ObjectId(photoId),
         imageType: "image/jpeg",
         messageType: { $ne: "sticker" },
+      };
+      if (isAdmin) {
+        const result = await messages.deleteOne(photoFilter);
+        if (!result.deletedCount) return sendJson(res, 404, { error: "Foto tidak ditemukan di Foto ruang chat." });
+        return sendJson(res, 200, { ok: true, deletedId: photoId });
+      }
+      const result = await messages.updateOne(photoFilter, {
+        $set: { hiddenFromUsers: true, hiddenFromGalleryForUsers: true },
       });
-      if (!result.deletedCount) return sendJson(res, 404, { error: "Foto tidak ditemukan di Foto ruang chat." });
-      return sendJson(res, 200, { ok: true, deletedId: photoId });
+      if (!result.matchedCount) return sendJson(res, 404, { error: "Foto tidak ditemukan di Foto ruang chat." });
+      return sendJson(res, 200, { ok: true, hiddenId: photoId });
     }
     if (messageId !== undefined) {
       if (typeof messageId !== "string" || !ObjectId.isValid(messageId)) {
@@ -118,11 +140,16 @@ export default api(async (req, res) => {
         imageType: "image/jpeg",
         messageType: { $ne: "sticker" },
       };
+      if (!isAdmin) photoFilter.hiddenFromGalleryForUsers = { $ne: true };
       const before = typeof req.query.before === "string" ? req.query.before : "";
       if (before) {
         if (!ObjectId.isValid(before)) return sendJson(res, 400, { error: "Penanda halaman foto tidak valid." });
         const cursor = await messages.findOne(
-          { ...photoFilter, _id: new ObjectId(before) },
+          {
+            imageType: "image/jpeg",
+            messageType: { $ne: "sticker" },
+            _id: new ObjectId(before),
+          },
           { projection: { _id: 1, createdAt: 1 } },
         );
         if (!cursor) return sendJson(res, 400, { error: "Penanda halaman foto sudah tidak tersedia." });

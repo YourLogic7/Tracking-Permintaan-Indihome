@@ -207,6 +207,7 @@ function App() {
   const [photoGalleryHasMore, setPhotoGalleryHasMore] = useState(false);
   const [photoGalleryLoading, setPhotoGalleryLoading] = useState(false);
   const [photoGalleryError, setPhotoGalleryError] = useState("");
+  const [clearingPhotos, setClearingPhotos] = useState(false);
   const [showStickerPicker, setShowStickerPicker] = useState(false);
   const [stickerTab, setStickerTab] = useState("collection");
   const [stickerCreatorMode, setStickerCreatorMode] = useState("emoji");
@@ -978,7 +979,7 @@ function App() {
   }
 
   async function sendMessage(event) {
-    event.preventDefault();
+    event?.preventDefault();
     const text = draft.trim();
     if ((!text && !chatImage && !voiceNote) || sending || preparingImage || preparingVoice || voiceRecording || clearingChat || deletingMessageId) return;
     setSending(true);
@@ -1062,8 +1063,11 @@ function App() {
   }
 
   async function deletePhoto(photo) {
-    if (deletingMessageId || clearingChat || photoGalleryLoading) return;
-    if (!window.confirm("Hapus foto ini dari Foto ruang chat untuk semua pengguna?")) return;
+    if (deletingMessageId || clearingChat || clearingPhotos || photoGalleryLoading) return;
+    const confirmation = isAdmin
+      ? "Hapus foto ini permanen dari database untuk semua pengguna?"
+      : "Sembunyikan foto ini dari ruang chat dan galeri semua user? Foto tetap dapat dilihat admin.";
+    if (!window.confirm(confirmation)) return;
 
     setDeletingMessageId(photo.id);
     setPhotoGalleryError("");
@@ -1087,6 +1091,37 @@ function App() {
       setPhotoGalleryError(requestError.message);
     } finally {
       setDeletingMessageId(null);
+    }
+  }
+
+  async function clearAllPhotos() {
+    if (!photoGallery.length || deletingMessageId || clearingChat || clearingPhotos || photoGalleryLoading) return;
+    const confirmation = isAdmin
+      ? "Hapus semua foto permanen dari database untuk semua pengguna?"
+      : "Sembunyikan semua foto dari ruang chat dan galeri semua user? Foto tetap tersimpan dan dapat dilihat admin.";
+    if (!window.confirm(confirmation)) return;
+
+    setClearingPhotos(true);
+    setPhotoGalleryError("");
+    try {
+      const response = await fetch("/api/messages", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ clearPhotos: true }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Foto tidak dapat dihapus.");
+      messagesRequestId.current += 1;
+      setPhotoGallery([]);
+      setPhotoGalleryCursor(null);
+      setPhotoGalleryHasMore(false);
+      setMessages((current) => current.filter((message) => (
+        message.imageType !== "image/jpeg" || message.messageType === "sticker"
+      )));
+    } catch (requestError) {
+      setPhotoGalleryError(requestError.message);
+    } finally {
+      setClearingPhotos(false);
     }
   }
 
@@ -1628,6 +1663,19 @@ function App() {
               {voiceNote && (
                 <div className="chat-voice-preview">
                   <audio controls src={voiceNote.audioData} aria-label="Pratinjau pesan suara" />
+                  <button
+                    className="voice-note-send-button"
+                    type="button"
+                    aria-label="Kirim voice note"
+                    title="Kirim voice note"
+                    onClick={() => void sendMessage()}
+                    disabled={sending || preparingVoice || clearingChat}
+                  >
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M3 11.5 21 3l-5.8 18-3.1-7.1L3 11.5Z" />
+                      <path d="m12.1 13.9 4.1-4.1" />
+                    </svg>
+                  </button>
                   <button type="button" onClick={() => setVoiceNote(null)} aria-label="Hapus pesan suara">×</button>
                 </div>
               )}
@@ -2026,6 +2074,18 @@ function App() {
             </div>
             <div className="photo-gallery-content">
               {photoGalleryError && <p className="form-error photo-gallery-error" role="alert">{photoGalleryError}</p>}
+              {photoGallery.length > 0 && (
+                <div className="photo-gallery-toolbar">
+                  <button
+                    className="photo-gallery-clear-all"
+                    type="button"
+                    onClick={clearAllPhotos}
+                    disabled={clearingPhotos || clearingChat || deletingMessageId !== null || photoGalleryLoading}
+                  >
+                    {clearingPhotos ? "Menghapus..." : "Hapus semua foto"}
+                  </button>
+                </div>
+              )}
               {photoGallery.length ? (
                 <div className="photo-gallery-grid">
                   {photoGallery.map((photo) => (
@@ -2047,7 +2107,7 @@ function App() {
                         className="photo-gallery-delete"
                         type="button"
                         onClick={() => deletePhoto(photo)}
-                        disabled={deletingMessageId !== null || clearingChat}
+                        disabled={deletingMessageId !== null || clearingChat || clearingPhotos}
                         aria-label={`Hapus foto dari ${photo.username}`}
                       >
                         {deletingMessageId === photo.id ? "Menghapus..." : "Hapus"}
@@ -2060,7 +2120,7 @@ function App() {
               ) : null}
               {photoGalleryLoading && <p className="photo-gallery-status">Memuat foto...</p>}
               {photoGalleryHasMore && !photoGalleryLoading && (
-                <button className="small-action photo-gallery-more" type="button" onClick={() => loadPhotoGallery()} disabled={Boolean(deletingMessageId)}>
+                <button className="small-action photo-gallery-more" type="button" onClick={() => loadPhotoGallery()} disabled={Boolean(deletingMessageId) || clearingPhotos}>
                   Muat foto lainnya
                 </button>
               )}

@@ -35,11 +35,12 @@ export default api(async (req, res) => {
 
   const message = await messages.findOne(
     { _id: new ObjectId(req.query.id), messageType: "voice" },
-    { projection: { audioData: 1, audioType: 1 } },
+    { projection: { audioData: 1, audioType: 1, hiddenFromUsers: 1 } },
   );
   if (
     typeof message?.audioData !== "string" ||
-    !AUDIO_TYPES.has(message.audioType)
+    !AUDIO_TYPES.has(message.audioType) ||
+    (!isAdmin && message.hiddenFromUsers)
   ) {
     res.status(404).json({ error: "Pesan suara tidak ditemukan." });
     return;
