@@ -12,12 +12,19 @@ async function postCamera(body) {
 }
 
 function CameraSession({ session, isAdmin, onClose }) {
+  const participantRole = isAdmin ? "admin" : "user";
+  const initiatorRole = session.initiatorRole || "admin";
+  const isInitiator = participantRole === initiatorRole;
   const [remoteStream, setRemoteStream] = useState(null);
   const [localStream, setLocalStream] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [connectionStatus, setConnectionStatus] = useState(
-    session.mode === "video" && !isAdmin ? "Menunggu video dari admin..." : "Menunggu video dari user...",
+    session.mode === "video" && initiatorRole === "user" && isAdmin
+      ? "Menunggu video dari user..."
+      : session.mode === "video" && initiatorRole === "user"
+        ? "Menunggu video dari admin..."
+        : "Menunggu video dari user...",
   );
   const remoteVideoRef = useRef(null);
   const localVideoRef = useRef(null);
@@ -100,7 +107,7 @@ function CameraSession({ session, isAdmin, onClose }) {
   }
 
   async function handleSignal(signal, peer) {
-    if (signal.type === "offer" && !isAdmin) {
+    if (signal.type === "offer" && !isInitiator) {
       await peer.setRemoteDescription(signal.data);
       for (const candidate of pendingCandidatesRef.current) {
         await peer.addIceCandidate(candidate);
@@ -112,7 +119,7 @@ function CameraSession({ session, isAdmin, onClose }) {
         type: peer.localDescription.type,
         sdp: peer.localDescription.sdp,
       });
-    } else if (signal.type === "answer" && isAdmin) {
+    } else if (signal.type === "answer" && isInitiator) {
       await peer.setRemoteDescription(signal.data);
       for (const candidate of pendingCandidatesRef.current) {
         await peer.addIceCandidate(candidate);
@@ -145,7 +152,7 @@ function CameraSession({ session, isAdmin, onClose }) {
         }
         for (const signal of data.signals) {
           cursorRef.current = signal.id;
-          if (signal.senderRole !== (isAdmin ? "admin" : "user")) {
+          if (signal.senderRole !== participantRole) {
             await handleSignal(signal, peer);
           }
         }
@@ -183,7 +190,7 @@ function CameraSession({ session, isAdmin, onClose }) {
   }
 
   useEffect(() => {
-    if (!isAdmin || !["accepted", "active"].includes(session.status) || peerRef.current) return;
+    if (!isInitiator || !["accepted", "active"].includes(session.status) || peerRef.current) return;
     stoppedRef.current = false;
     try {
       if (!window.RTCPeerConnection) throw new Error("Browser ini tidak mendukung video real-time.");
@@ -225,7 +232,7 @@ function CameraSession({ session, isAdmin, onClose }) {
       setError(requestError.message);
       stopPeer();
     }
-  }, [session.id, session.status, isAdmin]);
+  }, [session.id, session.status, isInitiator]);
 
   useEffect(() => () => {
     const shouldNotify = !stoppedRef.current;
@@ -277,9 +284,11 @@ function CameraSession({ session, isAdmin, onClose }) {
     }
   }
 
-  const title = isAdmin
-    ? `${session.mode === "video" ? "Video call" : "Kamera depan"} · ${session.username}`
-    : session.mode === "video" ? "Undangan video call" : "Permintaan akses kamera depan";
+  const title = session.mode === "video"
+    ? isInitiator
+      ? isAdmin ? `Video call · ${session.username}` : "Video call ke admin"
+      : isAdmin ? `Undangan video call · ${session.username}` : "Undangan video call"
+    : isAdmin ? `Kamera depan · ${session.username}` : "Permintaan akses kamera depan";
 
   return (
     <section className="camera-session" aria-live="polite">
@@ -287,9 +296,11 @@ function CameraSession({ session, isAdmin, onClose }) {
         <div>
           <strong>{title}</strong>
           <small>
-            {session.status === "requested" && isAdmin && "Menunggu persetujuan user."}
-            {session.status === "requested" && !isAdmin && (session.mode === "video"
-              ? "Admin mengundang Anda untuk panggilan video dan suara. Kamera dan mikrofon belum aktif."
+            {session.status === "requested" && isInitiator && (session.mode === "video"
+              ? `Menunggu ${isAdmin ? "user" : "admin"} menerima panggilan.`
+              : "Menunggu persetujuan user.")}
+            {session.status === "requested" && !isInitiator && (session.mode === "video"
+              ? `${isAdmin ? "User" : "Admin"} mengundang Anda untuk panggilan video dan suara. Kamera dan mikrofon belum aktif.`
               : "Admin meminta akses kamera. Kamera belum aktif.")}
             {["accepted", "active"].includes(session.status) && isAdmin && connectionStatus}
             {["accepted", "active"].includes(session.status) && !isAdmin && (session.mode === "video"
@@ -328,7 +339,7 @@ function CameraSession({ session, isAdmin, onClose }) {
       )}
       {error && <p className="camera-error" role="alert">{error}</p>}
       <div className="camera-session-actions">
-        {session.status === "requested" && !isAdmin && (
+        {session.status === "requested" && !isInitiator && (
           <>
             <button type="button" className="camera-allow-button" disabled={busy} onClick={acceptRequest}>
               {busy ? "Menghubungkan..." : session.mode === "video" ? "Terima video call" : "Izinkan kamera depan"}
@@ -336,8 +347,10 @@ function CameraSession({ session, isAdmin, onClose }) {
             <button type="button" className="camera-stop-button" disabled={busy} onClick={() => finish("reject")}>Tolak</button>
           </>
         )}
-        {session.status === "requested" && isAdmin && (
-          <button type="button" className="camera-stop-button" disabled={busy} onClick={() => finish("stop")}>Batalkan permintaan</button>
+        {session.status === "requested" && isInitiator && (
+          <button type="button" className="camera-stop-button" disabled={busy} onClick={() => finish("stop")}>
+            {isAdmin ? "Batalkan permintaan" : "Batalkan panggilan"}
+          </button>
         )}
         {["accepted", "active"].includes(session.status) && (
           <button type="button" className="camera-stop-button" disabled={busy} onClick={() => finish("stop")}>

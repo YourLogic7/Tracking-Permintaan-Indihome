@@ -90,15 +90,20 @@ function makeEmojiStickerImage(emoji, caption = "", textSize = 34, backgroundMod
   }
   context.textAlign = "center";
   context.textBaseline = "middle";
-  context.font = "220px system-ui, sans-serif";
-  context.fillText(emoji, 256, caption.trim() ? 190 : 256);
-  if (caption.trim()) drawStickerCaption(
-    context,
-    caption,
-    textSize,
-    350,
-    backgroundMode === "solid" ? stickerCaptionColor(backgroundColor) : "#263247",
-  );
+  if (emoji) {
+    context.font = "220px system-ui, sans-serif";
+    context.fillText(emoji, 256, caption.trim() ? 190 : 256);
+  }
+  if (caption.trim()) {
+    const firstLineY = emoji ? 350 : 256 - (textSize + 8) / 2;
+    drawStickerCaption(
+      context,
+      caption,
+      textSize,
+      firstLineY,
+      backgroundMode === "solid" ? stickerCaptionColor(backgroundColor) : "#263247",
+    );
+  }
   return canvas.toDataURL("image/jpeg", 0.9);
 }
 
@@ -229,6 +234,14 @@ function App() {
   const [adminNotice, setAdminNotice] = useState("");
   const [darkMode, setDarkMode] = useState(() => localStorage.getItem("theme") === "dark");
   const isAdmin = user?.role === "admin";
+  const activeVideoCall = cameraSessions.find((item) => (
+    item.targetUserId === user?.id &&
+    item.mode === "video" &&
+    ["requested", "accepted", "active"].includes(item.status)
+  ));
+  const anotherSessionActive = cameraSessions.some((item) => (
+    ["requested", "accepted", "active"].includes(item.status)
+  ));
 
   useEffect(() => {
     document.documentElement.dataset.theme = darkMode ? "dark" : "light";
@@ -641,9 +654,15 @@ function App() {
   }
 
   async function saveAndSendSticker() {
-    if (!stickerPreview || stickerWorking || sending || clearingChat) return;
+    if (
+      !stickerPreview ||
+      stickerWorking ||
+      sending ||
+      clearingChat ||
+      (stickerCreatorMode === "emoji" && !stickerEmoji && !stickerCaption.trim())
+    ) return;
     const fallbackName = stickerCreatorMode === "emoji"
-      ? `${stickerEmoji} ${stickerCaption}`.trim()
+      ? `${stickerEmoji} ${stickerCaption}`.trim() || "Stiker polos"
       : "Stiker foto";
     const name = stickerName.trim().slice(0, 40) || fallbackName;
     setStickerWorking(true);
@@ -885,6 +904,25 @@ function App() {
     }
   }
 
+  async function callAdmin() {
+    setCameraRequestingUserId("admin");
+    setChatError("");
+    try {
+      const response = await fetch("/api/camera", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "call" }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Panggilan video tidak dapat dimulai.");
+      setCameraSessions((current) => [data.session, ...current.filter((item) => item.id !== data.session.id)]);
+    } catch (requestError) {
+      setChatError(requestError.message);
+    } finally {
+      setCameraRequestingUserId("");
+    }
+  }
+
   function closeCameraSession(sessionId) {
     dismissedCameraSessionIds.current.add(sessionId);
     setCameraSessions((current) => current.filter((item) => item.id !== sessionId));
@@ -1099,6 +1137,20 @@ function App() {
               </div>
               <div className="chat-actions">
                 <span className="demo-badge">BERSAMA</span>
+                {!isAdmin && (
+                  <button
+                    className="small-action video-call-header-button"
+                    type="button"
+                    onClick={callAdmin}
+                    disabled={Boolean(activeVideoCall) || anotherSessionActive || Boolean(cameraRequestingUserId)}
+                  >
+                    {cameraRequestingUserId === "admin"
+                      ? "Memanggil..."
+                      : activeVideoCall
+                        ? activeVideoCall.status === "requested" ? "Menunggu admin" : "Panggilan aktif"
+                        : "Video call admin"}
+                  </button>
+                )}
                 <button className="small-action photo-gallery-button" type="button" onClick={openPhotoGallery}>
                   Foto ruang chat
                 </button>
@@ -1256,7 +1308,9 @@ function App() {
                                     {cameraRequestingUserId === message.senderId
                                       ? "Memanggil..."
                                       : existingSession
-                                        ? existingSession.status === "requested" ? "Menunggu persetujuan" : "Sesi sedang aktif"
+                                        ? existingSession.initiatorRole === "user"
+                                          ? "Panggilan masuk"
+                                          : existingSession.status === "requested" ? "Menunggu persetujuan" : "Sesi sedang aktif"
                                         : "Video call"}
                                   </button>
                                   <button
@@ -1501,6 +1555,17 @@ function App() {
                 {stickerCreatorMode === "emoji" ? (
                   <>
                     <div className="sticker-emoji-grid creator-emoji-grid">
+                      <button
+                        type="button"
+                        className={!stickerEmoji ? "selected" : ""}
+                        aria-pressed={!stickerEmoji}
+                        onClick={() => {
+                          setStickerEmoji("");
+                          setStickerPreview("");
+                        }}
+                      >
+                        Tanpa emoji
+                      </button>
                       {STICKER_EMOJIS.map((emoji) => (
                         <button
                           key={emoji}
@@ -1615,7 +1680,11 @@ function App() {
                 <button
                   type="button"
                   className="primary-button sticker-save-button"
-                  disabled={!stickerPreview || stickerWorking}
+                  disabled={
+                    !stickerPreview ||
+                    stickerWorking ||
+                    (stickerCreatorMode === "emoji" && !stickerEmoji && !stickerCaption.trim())
+                  }
                   onClick={saveAndSendSticker}
                 >
                   {stickerWorking ? "Menyimpan..." : "Simpan & kirim stiker"}

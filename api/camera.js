@@ -14,6 +14,7 @@ function publicSession(cameraSession) {
     targetUserId: cameraSession.targetUserId,
     username: cameraSession.username,
     mode: cameraSession.mode || "camera",
+    initiatorRole: cameraSession.initiatorRole || "admin",
     status: cameraSession.status,
     createdAt: cameraSession.createdAt,
   };
@@ -155,29 +156,43 @@ export default api(async (req, res) => {
   const now = new Date();
 
   if (action === "request" || action === "call") {
-    if (!isAdmin) return sendJson(res, 403, { error: "Hanya admin yang dapat memulai sesi komunikasi." });
-    if (typeof body.targetUserId !== "string" || !ObjectId.isValid(body.targetUserId)) {
-      return sendJson(res, 400, { error: "Akun pengguna tidak valid." });
+    if (!isAdmin && action !== "call") {
+      return sendJson(res, 403, { error: "Hanya admin yang dapat meminta akses kamera." });
     }
-    const target = await users.findOne(
-      { _id: new ObjectId(body.targetUserId) },
-      { projection: { username: 1 } },
-    );
-    if (!target) return sendJson(res, 404, { error: "Akun pengguna tidak ditemukan." });
+
+    let targetUserId;
+    let targetUsername;
+    if (isAdmin) {
+      if (typeof body.targetUserId !== "string" || !ObjectId.isValid(body.targetUserId)) {
+        return sendJson(res, 400, { error: "Akun pengguna tidak valid." });
+      }
+      const target = await users.findOne(
+        { _id: new ObjectId(body.targetUserId) },
+        { projection: { username: 1 } },
+      );
+      if (!target) return sendJson(res, 404, { error: "Akun pengguna tidak ditemukan." });
+      targetUserId = body.targetUserId;
+      targetUsername = target.username;
+    } else {
+      targetUserId = session.userId;
+      targetUsername = session.username;
+    }
+    const adminId = isAdmin ? session.userId : "admin";
 
     const existing = await cameraSessions.findOne({
       $or: [
-        { adminId: session.userId, status: { $in: ACTIVE_STATUSES }, expiresAt: { $gt: now } },
-        { targetUserId: body.targetUserId, status: { $in: ACTIVE_STATUSES }, expiresAt: { $gt: now } },
+        { adminId, status: { $in: ACTIVE_STATUSES }, expiresAt: { $gt: now } },
+        { targetUserId, status: { $in: ACTIVE_STATUSES }, expiresAt: { $gt: now } },
       ],
     });
     if (existing) return sendJson(res, 409, { error: "Sudah ada permintaan atau sesi kamera yang masih aktif." });
 
     const cameraSession = {
-      adminId: session.userId,
-      targetUserId: body.targetUserId,
-      username: target.username,
+      adminId,
+      targetUserId,
+      username: targetUsername,
       mode: action === "call" ? "video" : "camera",
+      initiatorRole: session.role,
       status: "requested",
       signals: [],
       createdAt: now,
@@ -200,7 +215,8 @@ export default api(async (req, res) => {
   if (!isParticipant) return sendJson(res, 403, { error: "Anda tidak memiliki akses ke sesi kamera ini." });
 
   if (action === "accept" || action === "reject") {
-    if (isAdmin || cameraSession.status !== "requested" || cameraSession.expiresAt <= now) {
+    const initiatorRole = cameraSession.initiatorRole || "admin";
+    if (session.role === initiatorRole || cameraSession.status !== "requested" || cameraSession.expiresAt <= now) {
       return sendJson(res, 409, { error: "Permintaan kamera sudah tidak aktif." });
     }
     const status = action === "accept" ? "accepted" : "rejected";
@@ -232,7 +248,11 @@ export default api(async (req, res) => {
     if (!SIGNAL_TYPES.includes(body.type) || !ACTIVE_STATUSES.includes(cameraSession.status) || cameraSession.expiresAt <= now) {
       return sendJson(res, 409, { error: "Sesi kamera tidak menerima sinyal." });
     }
-    if ((body.type === "offer" && !isAdmin) || (body.type === "answer" && isAdmin)) {
+    const initiatorRole = cameraSession.initiatorRole || "admin";
+    if (
+      (body.type === "offer" && session.role !== initiatorRole) ||
+      (body.type === "answer" && session.role === initiatorRole)
+    ) {
       return sendJson(res, 403, { error: "Jenis sinyal tidak diizinkan." });
     }
     let serialized;

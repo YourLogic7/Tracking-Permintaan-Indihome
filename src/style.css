@@ -236,6 +236,7 @@ footer { width: min(1180px, calc(100% - 64px)); display: flex; justify-content: 
 .sticker-emoji-grid button { display: grid; min-height: 42px; place-items: center; border: 1px solid #edf1f6; border-radius: 8px; background: #fff; font-size: 24px; cursor: pointer; }
 .sticker-emoji-grid button:hover, .sticker-emoji-grid button.selected { border-color: var(--accent); background: var(--accent-soft); }
 .sticker-emoji-grid button:disabled { cursor: not-allowed; opacity: .5; }
+.creator-emoji-grid button:first-child { grid-column: span 2; font-size: 10px; white-space: nowrap; }
 .custom-sticker-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
 .custom-sticker-card { position: relative; min-width: 0; border: 1px solid #edf1f6; border-radius: 8px; }
 .custom-sticker-send { display: grid; width: 100%; gap: 4px; place-items: center; padding: 7px; border: 0; color: #748199; background: transparent; font-size: 9px; cursor: pointer; }
