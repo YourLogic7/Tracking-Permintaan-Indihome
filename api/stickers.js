@@ -11,7 +11,7 @@ export default api(async (req, res) => {
     return sendJson(res, 403, { error: "Akun ini tidak memiliki akses ke koleksi stiker." });
   }
 
-  const { stickers, users } = await getCollections();
+  const { stickers, users, messages } = await getCollections();
   if (!isAdmin) {
     const account = await users.findOne(
       { _id: new ObjectId(session.userId) },
@@ -38,10 +38,27 @@ export default api(async (req, res) => {
   }
 
   if (req.method === "POST") {
-    const { name: rawName, imageData } = readBody(req);
-    const name = typeof rawName === "string" ? rawName.trim() : "";
-    if (!name || name.length > 40) {
-      return sendJson(res, 400, { error: "Nama stiker wajib diisi dan maksimal 40 karakter." });
+    const { name: rawName, imageData: rawImageData, sourceMessageId } = readBody(req);
+    let name;
+    let imageData = rawImageData;
+    if (sourceMessageId !== undefined) {
+      if (typeof sourceMessageId !== "string" || !ObjectId.isValid(sourceMessageId)) {
+        return sendJson(res, 400, { error: "Pesan stiker tidak valid." });
+      }
+      const sourceMessage = await messages.findOne(
+        { _id: new ObjectId(sourceMessageId), messageType: "sticker", imageType: "image/jpeg" },
+        { projection: { username: 1, imageData: 1 } },
+      );
+      if (!sourceMessage?.imageData) {
+        return sendJson(res, 404, { error: "Stiker dari pesan ini tidak ditemukan." });
+      }
+      name = `Stiker dari ${sourceMessage.username}`.slice(0, 40);
+      imageData = sourceMessage.imageData;
+    } else {
+      name = typeof rawName === "string" ? rawName.trim() : "";
+      if (!name || name.length > 40) {
+        return sendJson(res, 400, { error: "Nama stiker wajib diisi dan maksimal 40 karakter." });
+      }
     }
     const match = typeof imageData === "string" && imageData.length <= 1_400_000
       ? imageData.match(/^data:image\/jpeg;base64,([A-Za-z0-9+/]+={0,2})$/)

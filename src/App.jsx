@@ -46,23 +46,18 @@ async function prepareChatImage(file) {
   }
 }
 
-function drawStickerCaption(context, caption, textSize, firstLineY, color) {
-  const lines = [];
-  let line = "";
+function getStickerCaptionLines(caption) {
+  return caption.replace(/\r/g, "").trim().split("\n").slice(0, 3);
+}
+
+function drawStickerCaption(context, lines, textSize, top, bottom, color) {
+  const lineHeight = textSize + 8;
+  const totalHeight = lines.length * lineHeight;
+  const firstLineY = top + (bottom - top - totalHeight) / 2 + lineHeight / 2;
   context.font = `bold ${textSize}px system-ui, sans-serif`;
-  for (const word of caption.trim().split(/\s+/).filter(Boolean)) {
-    const candidate = line ? `${line} ${word}` : word;
-    if (line && context.measureText(candidate).width > 410 && lines.length < 2) {
-      lines.push(line);
-      line = word;
-    } else {
-      line = candidate;
-    }
-  }
-  if (line && lines.length < 2) lines.push(line);
   context.fillStyle = color;
   lines.forEach((captionLine, index) => {
-    context.fillText(captionLine, 256, firstLineY + index * (textSize + 8), 420);
+    if (captionLine) context.fillText(captionLine, 256, firstLineY + index * lineHeight, 420);
   });
 }
 
@@ -95,12 +90,13 @@ function makeEmojiStickerImage(emoji, caption = "", textSize = 34, backgroundMod
     context.fillText(emoji, 256, caption.trim() ? 190 : 256);
   }
   if (caption.trim()) {
-    const firstLineY = emoji ? 350 : 256 - (textSize + 8) / 2;
+    const lines = getStickerCaptionLines(caption);
     drawStickerCaption(
       context,
-      caption,
+      lines,
       textSize,
-      firstLineY,
+      emoji ? 300 : 40,
+      500,
       backgroundMode === "solid" ? stickerCaptionColor(backgroundColor) : "#263247",
     );
   }
@@ -126,11 +122,13 @@ async function makePhotoStickerImage(file, caption = "", textSize = 34) {
     const sourceY = (bitmap.height - cropSize) / 2;
     context.drawImage(bitmap, sourceX, sourceY, cropSize, cropSize, 0, 0, 512, 512);
     if (caption.trim()) {
+      const lines = getStickerCaptionLines(caption);
+      const areaTop = 512 - (lines.length * (textSize + 8) + 20);
       context.fillStyle = "rgba(0, 0, 0, 0.58)";
-      context.fillRect(0, 370, 512, 142);
+      context.fillRect(0, areaTop, 512, 512 - areaTop);
       context.textAlign = "center";
       context.textBaseline = "middle";
-      drawStickerCaption(context, caption, textSize, 410, "#fff");
+      drawStickerCaption(context, lines, textSize, areaTop + 10, 502, "#fff");
     }
     return canvas.toDataURL("image/jpeg", 0.86);
   } finally {
@@ -187,6 +185,8 @@ function App() {
   const [cameraSessions, setCameraSessions] = useState([]);
   const [cameraRequestingUserId, setCameraRequestingUserId] = useState("");
   const [chatError, setChatError] = useState("");
+  const [chatNotice, setChatNotice] = useState("");
+  const [savingStickerMessageId, setSavingStickerMessageId] = useState(null);
   const [draft, setDraft] = useState("");
   const [chatImage, setChatImage] = useState("");
   const [preparingImage, setPreparingImage] = useState(false);
@@ -657,7 +657,7 @@ function App() {
       (stickerCreatorMode === "emoji" && !stickerEmoji && !stickerCaption.trim())
     ) return;
     const fallbackName = stickerCreatorMode === "emoji"
-      ? `${stickerEmoji} ${stickerCaption}`.trim() || "Stiker polos"
+      ? `${stickerEmoji} ${stickerCaption.replace(/\s+/g, " ")}`.trim().slice(0, 40) || "Stiker polos"
       : "Stiker foto";
     const name = stickerName.trim().slice(0, 40) || fallbackName;
     setStickerWorking(true);
@@ -685,6 +685,27 @@ function App() {
       setStickerError(requestError.message);
     } finally {
       setStickerWorking(false);
+    }
+  }
+
+  async function saveReceivedSticker(message) {
+    if (savingStickerMessageId || clearingChat) return;
+    setSavingStickerMessageId(message.id);
+    setChatError("");
+    setChatNotice("");
+    try {
+      const response = await fetch("/api/stickers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sourceMessageId: message.id }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Stiker tidak dapat disimpan.");
+      setChatNotice(`Stiker dari ${message.username} berhasil disimpan ke koleksi Anda.`);
+    } catch (requestError) {
+      setChatError(requestError.message);
+    } finally {
+      setSavingStickerMessageId(null);
     }
   }
 
@@ -1169,11 +1190,23 @@ function App() {
                       </div>
                     )}
                     {message.imageType && message.messageType === "sticker" && (
-                      <img
-                        className="message-sticker"
-                        src={`/api/messages/${message.id}/image`}
-                        alt={`Stiker ${message.username}`}
-                      />
+                      <div className="message-sticker-wrap">
+                        <img
+                          className="message-sticker"
+                          src={`/api/messages/${message.id}/image`}
+                          alt={`Stiker ${message.username}`}
+                        />
+                        {!isAdmin && message.senderId !== user?.id && (
+                          <button
+                            type="button"
+                            className="sticker-save-button"
+                            disabled={savingStickerMessageId !== null || clearingChat}
+                            onClick={() => saveReceivedSticker(message)}
+                          >
+                            {savingStickerMessageId === message.id ? "Menyimpan..." : "Simpan stiker"}
+                          </button>
+                        )}
+                      </div>
                     )}
                     {message.imageType && message.messageType !== "sticker" && (
                       <button
@@ -1222,30 +1255,6 @@ function App() {
                     )}
                     {!isAdmin && (
                       <div className="message-actions">
-                        {message.senderId !== user?.id && message.senderId !== "admin" && (() => {
-                          const existingCall = cameraSessions.find((item) => (
-                            item.mode === "video" &&
-                            [item.callerId, item.calleeId].includes(user?.id) &&
-                            [item.callerId, item.calleeId].includes(message.senderId) &&
-                            ["requested", "accepted", "active"].includes(item.status)
-                          ));
-                          return (
-                            <button
-                              className="camera-request-button"
-                              type="button"
-                              disabled={Boolean(existingCall) || anotherSessionActive || Boolean(cameraRequestingUserId)}
-                              onClick={() => callUser(message.senderId)}
-                            >
-                              {cameraRequestingUserId === message.senderId
-                                ? "Memanggil..."
-                                : existingCall
-                                  ? existingCall.calleeId === user?.id && existingCall.status === "requested"
-                                    ? "Panggilan masuk"
-                                    : existingCall.status === "requested" ? "Menunggu jawaban" : "Panggilan aktif"
-                                  : "Video call"}
-                            </button>
-                          );
-                        })()}
                         <button
                           className="reply-button"
                           type="button"
@@ -1272,6 +1281,36 @@ function App() {
                         >
                           {deletingMessageId === message.id ? "Menghapus..." : "Hapus"}
                         </button>
+                        {message.senderId !== user?.id && message.senderId !== "admin" && (() => {
+                          const existingCall = cameraSessions.find((item) => (
+                            item.mode === "video" &&
+                            [item.callerId, item.calleeId].includes(user?.id) &&
+                            [item.callerId, item.calleeId].includes(message.senderId) &&
+                            ["requested", "accepted", "active"].includes(item.status)
+                          ));
+                          const callLabel = cameraRequestingUserId === message.senderId
+                            ? "Memanggil..."
+                            : existingCall
+                              ? existingCall.calleeId === user?.id && existingCall.status === "requested"
+                                ? "Panggilan masuk"
+                                : existingCall.status === "requested" ? "Menunggu jawaban" : "Panggilan aktif"
+                              : "Mulai video call";
+                          return (
+                            <button
+                              className="camera-request-button"
+                              type="button"
+                              aria-label={callLabel}
+                              title={callLabel}
+                              disabled={Boolean(existingCall) || anotherSessionActive || Boolean(cameraRequestingUserId)}
+                              onClick={() => callUser(message.senderId)}
+                            >
+                              <svg viewBox="0 0 24 24" aria-hidden="true">
+                                <rect x="3" y="6" width="12" height="12" rx="2" />
+                                <path d="m15 10 6-3v10l-6-3z" />
+                              </svg>
+                            </button>
+                          );
+                        })()}
                       </div>
                     )}
                     {isAdmin && (
@@ -1320,6 +1359,7 @@ function App() {
                 ))}
               </div>
               {chatError && <p className="form-error chat-error" role="alert">{chatError}</p>}
+              {chatNotice && <p className="chat-notice" role="status">{chatNotice}</p>}
               {replyingTo && (
                 <div className="replying-to">
                   <div>
@@ -1622,15 +1662,23 @@ function App() {
                 )}
                 <label className="sticker-field">
                   Teks pada stiker (opsional)
-                  <input
+                  <textarea
                     value={stickerCaption}
                     onChange={(event) => {
-                      setStickerCaption(event.target.value);
+                      const nextCaption = event.target.value.replace(/\r/g, "");
+                      if (nextCaption.split("\n").length > 3) {
+                        setStickerError("Teks stiker maksimal 3 baris.");
+                        return;
+                      }
+                      setStickerError("");
+                      setStickerCaption(nextCaption);
                       setStickerPreview("");
                     }}
-                    maxLength={30}
+                    maxLength={60}
+                    rows={3}
                     placeholder="Contoh: Semangat!"
                   />
+                  <small className="sticker-hint">Tekan Enter untuk baris baru, maksimal 3 baris.</small>
                 </label>
                 <label className="sticker-text-size">
                   <span>Ukuran teks <strong>{stickerTextSize}px</strong></span>
