@@ -1041,7 +1041,10 @@ function App() {
               {isAdmin ? "← Kembali ke Panel Admin" : "← Kembali ke Tentang Kami"}
             </button>
             <div className="chat-heading">
-              <div><span className="eyebrow"><span className="eyebrow-dot" /> RUANG CHAT</span><h1>{isAdmin ? "Riwayat percakapan" : "Pelaporan Pengaduan"}</h1></div>
+              <div>
+                <span className="eyebrow"><span className="eyebrow-dot" /> RUANG CHAT</span>
+                {isAdmin && <h1>Riwayat percakapan</h1>}
+              </div>
               <div className="chat-actions">
                 <span className="demo-badge">BERSAMA</span>
                 <button className="small-action photo-gallery-button" type="button" onClick={openPhotoGallery}>
