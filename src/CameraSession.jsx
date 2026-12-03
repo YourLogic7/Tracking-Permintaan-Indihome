@@ -13,10 +13,14 @@ async function postCamera(body) {
 
 function CameraSession({ session, isAdmin, onClose }) {
   const [remoteStream, setRemoteStream] = useState(null);
+  const [localStream, setLocalStream] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [connectionStatus, setConnectionStatus] = useState("Menunggu video dari user...");
+  const [connectionStatus, setConnectionStatus] = useState(
+    session.mode === "video" && !isAdmin ? "Menunggu video dari admin..." : "Menunggu video dari user...",
+  );
   const remoteVideoRef = useRef(null);
+  const localVideoRef = useRef(null);
   const peerRef = useRef(null);
   const streamRef = useRef(null);
   const pollTimerRef = useRef(null);
@@ -33,9 +37,13 @@ function CameraSession({ session, isAdmin, onClose }) {
     video.srcObject = remoteStream;
     if (remoteStream) {
       video.play().then(() => setConnectionStatus("Video tersambung."))
-        .catch(() => setError("Browser admin tidak dapat memutar video. Coba muat ulang chat."));
+        .catch(() => setError("Browser tidak dapat memutar media. Tekan putar pada video."));
     }
   }, [remoteStream]);
+
+  useEffect(() => {
+    if (localVideoRef.current) localVideoRef.current.srcObject = localStream;
+  }, [localStream]);
 
   async function sendSignal(type, data) {
     await postCamera({ action: "signal", sessionId: session.id, type, data });
@@ -77,6 +85,7 @@ function CameraSession({ session, isAdmin, onClose }) {
       }
     };
     if (stream) {
+      setLocalStream(stream);
       for (const track of stream.getTracks()) peer.addTrack(track, stream);
     } else {
       peer.addTransceiver("video", { direction: "recvonly" });
@@ -169,6 +178,7 @@ function CameraSession({ session, isAdmin, onClose }) {
     streamRef.current = null;
     if (updateUi) {
       setRemoteStream(null);
+      setLocalStream(null);
     }
   }
 
@@ -177,8 +187,21 @@ function CameraSession({ session, isAdmin, onClose }) {
     stoppedRef.current = false;
     try {
       if (!window.RTCPeerConnection) throw new Error("Browser ini tidak mendukung video real-time.");
-      createPeer(null)
+      const localMedia = session.mode === "video"
+        ? navigator.mediaDevices?.getUserMedia({ video: true, audio: true })
+        : Promise.resolve(null);
+      if (!localMedia) throw new Error("Browser ini tidak mendukung akses kamera dan mikrofon. Buka aplikasi melalui HTTPS.");
+      localMedia
+        .then((stream) => {
+          if (stoppedRef.current) {
+            stream?.getTracks().forEach((track) => track.stop());
+            return null;
+          }
+          streamRef.current = stream;
+          return createPeer(stream);
+        })
         .then((peer) => {
+          if (!peer) return;
           if (stoppedRef.current) {
             peer.close();
             return;
@@ -218,11 +241,11 @@ function CameraSession({ session, isAdmin, onClose }) {
     let stream;
     try {
       if (!navigator.mediaDevices?.getUserMedia) {
-        throw new Error("Browser ini tidak mendukung akses kamera. Buka aplikasi melalui HTTPS.");
+        throw new Error("Browser ini tidak mendukung akses kamera dan mikrofon. Buka aplikasi melalui HTTPS.");
       }
       stream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: { ideal: "user" } },
-        audio: false,
+        audio: session.mode === "video",
       });
       await postCamera({ action: "accept", sessionId: session.id });
       stoppedRef.current = false;
@@ -255,8 +278,8 @@ function CameraSession({ session, isAdmin, onClose }) {
   }
 
   const title = isAdmin
-    ? `Kamera depan · ${session.username}`
-    : "Permintaan akses kamera depan";
+    ? `${session.mode === "video" ? "Video call" : "Kamera depan"} · ${session.username}`
+    : session.mode === "video" ? "Undangan video call" : "Permintaan akses kamera depan";
 
   return (
     <section className="camera-session" aria-live="polite">
@@ -265,31 +288,50 @@ function CameraSession({ session, isAdmin, onClose }) {
           <strong>{title}</strong>
           <small>
             {session.status === "requested" && isAdmin && "Menunggu persetujuan user."}
-            {session.status === "requested" && !isAdmin && "Admin meminta akses kamera. Kamera belum aktif."}
+            {session.status === "requested" && !isAdmin && (session.mode === "video"
+              ? "Admin mengundang Anda untuk panggilan video dan suara. Kamera dan mikrofon belum aktif."
+              : "Admin meminta akses kamera. Kamera belum aktif.")}
             {["accepted", "active"].includes(session.status) && isAdmin && connectionStatus}
-            {["accepted", "active"].includes(session.status) && !isAdmin && "Kamera aktif dan mengirim video. Hanya admin yang melihat stream."}
+            {["accepted", "active"].includes(session.status) && !isAdmin && (session.mode === "video"
+              ? connectionStatus
+              : "Kamera aktif dan mengirim video. Hanya admin yang melihat stream.")}
             {session.status === "rejected" && "Permintaan ditolak oleh user."}
             {session.status === "ended" && "Sesi kamera telah berakhir."}
           </small>
         </div>
-        {["accepted", "active"].includes(session.status) && <span className="camera-live-badge">KAMERA AKTIF</span>}
+        {["accepted", "active"].includes(session.status) && (
+          <span className="camera-live-badge">{session.mode === "video" ? "PANGGILAN AKTIF" : "KAMERA AKTIF"}</span>
+        )}
       </div>
-      {isAdmin && ["accepted", "active"].includes(session.status) && (
-        <video
-          ref={remoteVideoRef}
-          className="camera-video"
-          autoPlay
-          muted
-          playsInline
-          aria-label={`Video kamera depan ${session.username}`}
-        />
+      {["accepted", "active"].includes(session.status) && (
+        <div className={session.mode === "video" ? "video-call-grid" : ""}>
+          {(!isAdmin || session.mode === "video") && (
+            <video
+              ref={remoteVideoRef}
+              className="camera-video"
+              autoPlay
+              playsInline
+              aria-label={`Video ${isAdmin ? session.username : "admin"}`}
+            />
+          )}
+          {session.mode === "video" && localStream && (
+            <video
+              ref={localVideoRef}
+              className="camera-video video-call-local"
+              autoPlay
+              muted
+              playsInline
+              aria-label="Pratinjau video Anda"
+            />
+          )}
+        </div>
       )}
       {error && <p className="camera-error" role="alert">{error}</p>}
       <div className="camera-session-actions">
         {session.status === "requested" && !isAdmin && (
           <>
             <button type="button" className="camera-allow-button" disabled={busy} onClick={acceptRequest}>
-              {busy ? "Meminta izin kamera..." : "Izinkan kamera depan"}
+              {busy ? "Menghubungkan..." : session.mode === "video" ? "Terima video call" : "Izinkan kamera depan"}
             </button>
             <button type="button" className="camera-stop-button" disabled={busy} onClick={() => finish("reject")}>Tolak</button>
           </>
@@ -299,7 +341,7 @@ function CameraSession({ session, isAdmin, onClose }) {
         )}
         {["accepted", "active"].includes(session.status) && (
           <button type="button" className="camera-stop-button" disabled={busy} onClick={() => finish("stop")}>
-            {busy ? "Menghentikan..." : "Hentikan kamera"}
+            {busy ? "Menghentikan..." : session.mode === "video" ? "Akhiri panggilan" : "Hentikan kamera"}
           </button>
         )}
         {["rejected", "ended"].includes(session.status) && (

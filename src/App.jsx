@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import CameraSession from "./CameraSession.jsx";
 
 const MAX_CHAT_IMAGE_BYTES = 1024 * 1024;
+const STICKER_EMOJIS = ["😂", "😍", "🥰", "😊", "😎", "😭", "🤔", "😮", "👍", "👎", "🙏", "👏", "🎉", "❤️", "🔥", "💯"];
 
 async function prepareChatImage(file) {
   if (!file.type.startsWith("image/")) throw new Error("Pilih file gambar yang valid.");
@@ -40,6 +41,68 @@ async function prepareChatImage(file) {
       reader.onerror = () => reject(new Error("Foto tidak dapat dibaca."));
       reader.readAsDataURL(blob);
     });
+  } finally {
+    bitmap.close();
+  }
+}
+
+function makeEmojiStickerImage(emoji, caption = "") {
+  const canvas = document.createElement("canvas");
+  canvas.width = 512;
+  canvas.height = 512;
+  const context = canvas.getContext("2d");
+  if (!context) throw new Error("Stiker tidak dapat dibuat di browser ini.");
+
+  context.fillStyle = "#fff";
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.fillStyle = "#f1f5ff";
+  context.beginPath();
+  context.arc(256, 256, 226, 0, Math.PI * 2);
+  context.fill();
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+  context.font = "220px system-ui, sans-serif";
+  context.fillText(emoji, 256, caption.trim() ? 214 : 256);
+
+  const lines = [];
+  let line = "";
+  context.font = "bold 34px system-ui, sans-serif";
+  for (const word of caption.trim().split(/\s+/).filter(Boolean)) {
+    const candidate = line ? `${line} ${word}` : word;
+    if (line && context.measureText(candidate).width > 410 && lines.length < 2) {
+      lines.push(line);
+      line = word;
+    } else {
+      line = candidate;
+    }
+  }
+  if (line && lines.length < 2) lines.push(line);
+  context.fillStyle = "#263247";
+  lines.forEach((captionLine, index) => {
+    context.fillText(captionLine, 256, 350 + index * 42, 420);
+  });
+  return canvas.toDataURL("image/jpeg", 0.9);
+}
+
+async function makePhotoStickerImage(file) {
+  if (!file.type.startsWith("image/")) throw new Error("Pilih file gambar yang valid.");
+  if (file.size > 15 * 1024 * 1024) throw new Error("Ukuran foto asli maksimal 15 MB.");
+
+  const bitmap = await createImageBitmap(file);
+  try {
+    const canvas = document.createElement("canvas");
+    canvas.width = 512;
+    canvas.height = 512;
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("Foto tidak dapat diproses di browser ini.");
+    context.fillStyle = "#fff";
+    context.fillRect(0, 0, 512, 512);
+
+    const cropSize = Math.min(bitmap.width, bitmap.height);
+    const sourceX = (bitmap.width - cropSize) / 2;
+    const sourceY = (bitmap.height - cropSize) / 2;
+    context.drawImage(bitmap, sourceX, sourceY, cropSize, cropSize, 0, 0, 512, 512);
+    return canvas.toDataURL("image/jpeg", 0.86);
   } finally {
     bitmap.close();
   }
@@ -89,6 +152,7 @@ function App() {
   const [authMode, setAuthMode] = useState("login");
   const [loginError, setLoginError] = useState("");
   const [user, setUser] = useState(null);
+  const [sessionRestoring, setSessionRestoring] = useState(true);
   const [messages, setMessages] = useState([]);
   const [cameraSessions, setCameraSessions] = useState([]);
   const [cameraRequestingUserId, setCameraRequestingUserId] = useState("");
@@ -99,14 +163,35 @@ function App() {
   const [cameraOpen, setCameraOpen] = useState(false);
   const [cameraFacingMode, setCameraFacingMode] = useState("environment");
   const [cameraError, setCameraError] = useState("");
+  const [viewingImageId, setViewingImageId] = useState(null);
+  const [showPhotoGallery, setShowPhotoGallery] = useState(false);
+  const [photoGallery, setPhotoGallery] = useState([]);
+  const [photoGalleryCursor, setPhotoGalleryCursor] = useState(null);
+  const [photoGalleryHasMore, setPhotoGalleryHasMore] = useState(false);
+  const [photoGalleryLoading, setPhotoGalleryLoading] = useState(false);
+  const [photoGalleryError, setPhotoGalleryError] = useState("");
+  const [showStickerPicker, setShowStickerPicker] = useState(false);
+  const [stickerTab, setStickerTab] = useState("collection");
+  const [stickerCreatorMode, setStickerCreatorMode] = useState("emoji");
+  const [stickerEmoji, setStickerEmoji] = useState("🙂");
+  const [stickerCaption, setStickerCaption] = useState("");
+  const [stickerName, setStickerName] = useState("");
+  const [stickerPreview, setStickerPreview] = useState("");
+  const [customStickers, setCustomStickers] = useState([]);
+  const [stickerError, setStickerError] = useState("");
+  const [stickerWorking, setStickerWorking] = useState(false);
   const [replyingTo, setReplyingTo] = useState(null);
   const [sending, setSending] = useState(false);
   const [clearingChat, setClearingChat] = useState(false);
   const [deletingMessageId, setDeletingMessageId] = useState(null);
+  const [editingMessageId, setEditingMessageId] = useState(null);
+  const [editDraft, setEditDraft] = useState("");
+  const [savingEditId, setSavingEditId] = useState(null);
   const messagesRequestId = useRef(0);
   const dismissedCameraSessionIds = useRef(new Set());
   const cameraVideoRef = useRef(null);
   const cameraStreamRef = useRef(null);
+  const stickerFileRef = useRef(null);
   const [accounts, setAccounts] = useState([]);
   const [accountsLoaded, setAccountsLoaded] = useState(false);
   const [accountPasswords, setAccountPasswords] = useState({});
@@ -120,6 +205,61 @@ function App() {
     document.documentElement.dataset.theme = darkMode ? "dark" : "light";
     localStorage.setItem("theme", darkMode ? "dark" : "light");
   }, [darkMode]);
+
+  useEffect(() => {
+    if (!viewingImageId) return undefined;
+    function closeOnEscape(event) {
+      if (event.key === "Escape") setViewingImageId(null);
+    }
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [viewingImageId]);
+
+  useEffect(() => {
+    if (!showPhotoGallery || viewingImageId) return undefined;
+    function closeOnEscape(event) {
+      if (event.key === "Escape") setShowPhotoGallery(false);
+    }
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [showPhotoGallery, viewingImageId]);
+
+  useEffect(() => {
+    if (!showStickerPicker) return undefined;
+    let active = true;
+    async function loadStickers() {
+      try {
+        const response = await fetch("/api/stickers");
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "Koleksi stiker tidak dapat dimuat.");
+        if (active) setCustomStickers(data.stickers);
+      } catch (requestError) {
+        if (active) setStickerError(requestError.message);
+      }
+    }
+    loadStickers();
+    return () => {
+      active = false;
+    };
+  }, [showStickerPicker]);
+
+  useEffect(() => {
+    if (!showStickerPicker) return undefined;
+    function closeOnEscape(event) {
+      if (event.key === "Escape" && !stickerWorking) setShowStickerPicker(false);
+    }
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [showStickerPicker, stickerWorking]);
+
+  useEffect(() => {
+    if (!showStickerPicker || stickerTab !== "create" || stickerCreatorMode !== "emoji") return;
+    try {
+      setStickerPreview(makeEmojiStickerImage(stickerEmoji, stickerCaption));
+    } catch (requestError) {
+      setStickerError(requestError.message);
+    }
+  }, [showStickerPicker, stickerTab, stickerCreatorMode, stickerEmoji, stickerCaption]);
 
   useEffect(() => {
     if (!cameraOpen) return undefined;
@@ -162,12 +302,11 @@ function App() {
         if (response.status === 401) return;
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || "Sesi tidak dapat dipulihkan.");
-        if (active) {
-          setUser(data.user);
-          setPage(data.user.role === "admin" ? "admin" : "chat");
-        }
+        if (active) setUser(data.user);
       } catch (requestError) {
         console.error("Session restoration failed:", requestError);
+      } finally {
+        if (active) setSessionRestoring(false);
       }
     }
 
@@ -266,6 +405,11 @@ function App() {
   }
 
   function openChatLogin() {
+    if (sessionRestoring) return;
+    if (user) {
+      setPage("chat");
+      return;
+    }
     setShowLogin(true);
     setLoginError("");
     setUsername("");
@@ -274,6 +418,11 @@ function App() {
   }
 
   function openAdminLogin() {
+    if (sessionRestoring) return;
+    if (user?.role === "admin") {
+      setPage("admin");
+      return;
+    }
     setShowLogin(true);
     setLoginError("");
     setUsername("");
@@ -391,6 +540,137 @@ function App() {
     await processChatImage(file);
   }
 
+  function openStickerPicker() {
+    setStickerError("");
+    setStickerTab("collection");
+    setShowStickerPicker(true);
+  }
+
+  async function handleStickerFileSelection(event) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    setStickerWorking(true);
+    setStickerError("");
+    try {
+      const imageData = await makePhotoStickerImage(file);
+      setStickerPreview(imageData);
+      setStickerName(file.name.replace(/\.[^.]+$/, "").slice(0, 40) || "Stiker foto");
+    } catch (requestError) {
+      setStickerError(requestError.message || "Foto tidak dapat dijadikan stiker.");
+    } finally {
+      setStickerWorking(false);
+    }
+  }
+
+  async function postStickerMessage(body) {
+    const response = await fetch("/api/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Stiker tidak dapat dikirim.");
+    setMessages((current) => [...current, data.message]);
+  }
+
+  async function sendStickerMessage(body) {
+    if (stickerWorking || sending || clearingChat) return;
+    setStickerWorking(true);
+    setStickerError("");
+    try {
+      await postStickerMessage(body);
+      setShowStickerPicker(false);
+    } catch (requestError) {
+      setStickerError(requestError.message);
+    } finally {
+      setStickerWorking(false);
+    }
+  }
+
+  async function saveAndSendSticker() {
+    if (!stickerPreview || stickerWorking || sending || clearingChat) return;
+    const fallbackName = stickerCreatorMode === "emoji"
+      ? `${stickerEmoji} ${stickerCaption}`.trim()
+      : "Stiker foto";
+    const name = stickerName.trim().slice(0, 40) || fallbackName;
+    setStickerWorking(true);
+    setStickerError("");
+
+    let savedSticker;
+    try {
+      const saveResponse = await fetch("/api/stickers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, imageData: stickerPreview }),
+      });
+      const saveData = await saveResponse.json();
+      if (!saveResponse.ok) throw new Error(saveData.error || "Stiker tidak dapat disimpan.");
+      savedSticker = saveData.sticker;
+      setCustomStickers((current) => [savedSticker, ...current.filter((item) => item.id !== savedSticker.id)]);
+      setStickerTab("collection");
+      try {
+        await postStickerMessage({ stickerId: savedSticker.id, messageType: "sticker" });
+        setShowStickerPicker(false);
+      } catch (requestError) {
+        setStickerError(`Stiker tersimpan, tetapi tidak terkirim: ${requestError.message}`);
+      }
+    } catch (requestError) {
+      setStickerError(requestError.message);
+    } finally {
+      setStickerWorking(false);
+    }
+  }
+
+  async function deleteCustomSticker(sticker) {
+    if (stickerWorking) return;
+    setStickerWorking(true);
+    setStickerError("");
+    try {
+      const response = await fetch("/api/stickers", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ stickerId: sticker.id }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Stiker tidak dapat dihapus.");
+      setCustomStickers((current) => current.filter((item) => item.id !== sticker.id));
+    } catch (requestError) {
+      setStickerError(requestError.message);
+    } finally {
+      setStickerWorking(false);
+    }
+  }
+
+  async function loadPhotoGallery(reset = false) {
+    if (photoGalleryLoading) return;
+    setPhotoGalleryLoading(true);
+    setPhotoGalleryError("");
+    try {
+      const query = new URLSearchParams({ media: "photos" });
+      if (!reset && photoGalleryCursor) query.set("before", photoGalleryCursor);
+      const response = await fetch(`/api/messages?${query}`);
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Kumpulan foto tidak dapat dimuat.");
+      setPhotoGallery((current) => reset ? data.photos : [...current, ...data.photos]);
+      setPhotoGalleryCursor(data.nextCursor);
+      setPhotoGalleryHasMore(data.hasMore);
+    } catch (requestError) {
+      setPhotoGalleryError(requestError.message);
+    } finally {
+      setPhotoGalleryLoading(false);
+    }
+  }
+
+  function openPhotoGallery() {
+    setPhotoGallery([]);
+    setPhotoGalleryCursor(null);
+    setPhotoGalleryHasMore(false);
+    setPhotoGalleryError("");
+    setShowPhotoGallery(true);
+    loadPhotoGallery(true);
+  }
+
   function captureChatPhoto() {
     const video = cameraVideoRef.current;
     if (!video?.videoWidth || !video.videoHeight) {
@@ -447,7 +727,7 @@ function App() {
   }
 
   async function clearChat() {
-    if (clearingChat || sending || deletingMessageId) return;
+    if (clearingChat || sending || deletingMessageId || savingEditId) return;
     if (!window.confirm("Hapus seluruh riwayat chat untuk semua pengguna? Tindakan ini tidak dapat dibatalkan.")) return;
 
     messagesRequestId.current += 1;
@@ -459,6 +739,8 @@ function App() {
       if (!response.ok) throw new Error(data.error || "Riwayat chat tidak dapat dihapus.");
       setMessages([]);
       setReplyingTo(null);
+      setEditingMessageId(null);
+      setEditDraft("");
     } catch (requestError) {
       setChatError(requestError.message);
     } finally {
@@ -467,7 +749,7 @@ function App() {
   }
 
   async function deleteMessage(message) {
-    if (deletingMessageId || clearingChat || sending) return;
+    if (deletingMessageId || clearingChat || sending || savingEditId) return;
     if (!window.confirm("Hapus pesan ini dari ruang chat untuk semua pengguna?")) return;
 
     setDeletingMessageId(message.id);
@@ -483,6 +765,10 @@ function App() {
       messagesRequestId.current += 1;
       setMessages((current) => current.filter((item) => item.id !== message.id));
       setReplyingTo((current) => current?.id === message.id ? null : current);
+      if (editingMessageId === message.id) {
+        setEditingMessageId(null);
+        setEditDraft("");
+      }
     } catch (requestError) {
       setChatError(requestError.message);
     } finally {
@@ -490,17 +776,55 @@ function App() {
     }
   }
 
-  async function requestCamera(targetUserId) {
+  function startEditingMessage(message) {
+    setEditingMessageId(message.id);
+    setEditDraft(message.text || "");
+    setChatError("");
+  }
+
+  function cancelEditingMessage() {
+    setEditingMessageId(null);
+    setEditDraft("");
+  }
+
+  async function saveEditedMessage(event, message) {
+    event.preventDefault();
+    const text = editDraft.trim();
+    if (savingEditId || clearingChat || sending || deletingMessageId || (!text && !message.imageType)) return;
+
+    setSavingEditId(message.id);
+    setChatError("");
+    try {
+      const response = await fetch("/api/messages", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ messageId: message.id, text }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Pesan tidak dapat diedit.");
+      messagesRequestId.current += 1;
+      setMessages((current) => current.map((item) => (
+        item.id === message.id ? { ...item, text: data.message.text, editedAt: data.message.editedAt } : item
+      )));
+      cancelEditingMessage();
+    } catch (requestError) {
+      setChatError(requestError.message);
+    } finally {
+      setSavingEditId(null);
+    }
+  }
+
+  async function requestCamera(targetUserId, action = "request") {
     setCameraRequestingUserId(targetUserId);
     setChatError("");
     try {
       const response = await fetch("/api/camera", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "request", targetUserId }),
+        body: JSON.stringify({ action, targetUserId }),
       });
       const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Permintaan kamera tidak dapat dikirim.");
+      if (!response.ok) throw new Error(data.error || "Permintaan komunikasi tidak dapat dikirim.");
       setCameraSessions((current) => [data.session, ...current.filter((item) => item.id !== data.session.id)]);
     } catch (requestError) {
       setChatError(requestError.message);
@@ -644,8 +968,10 @@ function App() {
               <div>
                 <h2>Butuh bantuan lebih lanjut?</h2>
                 <p>Masuk atau buat akun untuk bergabung ke ruang chat bersama.</p>
-                <button className="primary-button about-button" onClick={openChatLogin}>Buka ruang chat <span aria-hidden="true">→</span></button>
-                <button className="admin-entry" onClick={openAdminLogin}>Mode admin</button>
+                <button className="primary-button about-button" onClick={openChatLogin} disabled={sessionRestoring}>
+                  {sessionRestoring ? "Memeriksa sesi..." : user ? "Masuk ruang chat" : "Buka ruang chat"} <span aria-hidden="true">→</span>
+                </button>
+                <button className="admin-entry" onClick={openAdminLogin} disabled={sessionRestoring}>Mode admin</button>
               </div>
             </div>
           </section>
@@ -718,7 +1044,10 @@ function App() {
               <div><span className="eyebrow"><span className="eyebrow-dot" /> RUANG CHAT</span><h1>{isAdmin ? "Riwayat percakapan" : "Pelaporan Pengaduan"}</h1></div>
               <div className="chat-actions">
                 <span className="demo-badge">BERSAMA</span>
-                <button className="clear-chat-button" onClick={clearChat} disabled={clearingChat || sending || Boolean(deletingMessageId)}>
+                <button className="small-action photo-gallery-button" type="button" onClick={openPhotoGallery}>
+                  Foto ruang chat
+                </button>
+                <button className="clear-chat-button" onClick={clearChat} disabled={clearingChat || sending || Boolean(deletingMessageId) || Boolean(savingEditId)}>
                   {clearingChat ? "Menghapus..." : "Hapus riwayat"}
                 </button>
                 {!isAdmin && (
@@ -750,11 +1079,55 @@ function App() {
                         <span>{message.replyTo.text || "Foto"}</span>
                       </div>
                     )}
-                    {message.imageType && (
-                      <img className="message-image" src={`/api/messages/${message.id}/image`} alt="Foto dalam pesan chat" loading="lazy" />
+                    {message.imageType && message.messageType === "sticker" && (
+                      <img
+                        className="message-sticker"
+                        src={`/api/messages/${message.id}/image`}
+                        alt={`Stiker ${message.username}`}
+                      />
                     )}
-                    {message.text && <p>{message.text}</p>}
-                    <time>{new Date(message.createdAt).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })}</time>
+                    {message.imageType && message.messageType !== "sticker" && (
+                      <button
+                        type="button"
+                        className="message-photo-button"
+                        onClick={() => setViewingImageId(message.id)}
+                        aria-label={`Buka foto yang dikirim ${message.username}`}
+                      >
+                        Foto terlampir · Klik untuk melihat
+                      </button>
+                    )}
+                    {editingMessageId === message.id ? (
+                      <form className="message-edit-form" onSubmit={(event) => saveEditedMessage(event, message)}>
+                        <textarea
+                          aria-label="Edit isi pesan"
+                          value={editDraft}
+                          onChange={(event) => setEditDraft(event.target.value)}
+                          maxLength={1000}
+                          autoFocus
+                        />
+                        <div>
+                          <button
+                            className="reply-button"
+                            type="submit"
+                            disabled={savingEditId === message.id || (!editDraft.trim() && !message.imageType)}
+                          >
+                            {savingEditId === message.id ? "Menyimpan..." : "Simpan"}
+                          </button>
+                          <button
+                            className="delete-message-button"
+                            type="button"
+                            onClick={cancelEditingMessage}
+                            disabled={savingEditId === message.id}
+                          >
+                            Batal
+                          </button>
+                        </div>
+                      </form>
+                    ) : message.text ? <p>{message.text}</p> : null}
+                    <time>
+                      {new Date(message.createdAt).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })}
+                      {message.editedAt && " · diedit"}
+                    </time>
                     {message.senderId === user?.id && (
                       <span className="message-read-status">{message.isRead ? "Read" : "D"}</span>
                     )}
@@ -764,15 +1137,25 @@ function App() {
                           className="reply-button"
                           type="button"
                           onClick={() => setReplyingTo(message)}
-                          disabled={clearingChat || sending || Boolean(deletingMessageId)}
+                          disabled={clearingChat || sending || Boolean(deletingMessageId) || Boolean(savingEditId)}
                         >
                           Balas
                         </button>
+                        {message.senderId === user?.id && message.text && (
+                          <button
+                            className="reply-button"
+                            type="button"
+                            onClick={() => startEditingMessage(message)}
+                            disabled={clearingChat || sending || Boolean(deletingMessageId) || Boolean(savingEditId)}
+                          >
+                            Edit
+                          </button>
+                        )}
                         <button
                           className="delete-message-button"
                           type="button"
                           onClick={() => deleteMessage(message)}
-                          disabled={clearingChat || sending || Boolean(deletingMessageId)}
+                          disabled={clearingChat || sending || Boolean(deletingMessageId) || Boolean(savingEditId)}
                         >
                           {deletingMessageId === message.id ? "Menghapus..." : "Hapus"}
                         </button>
@@ -780,13 +1163,23 @@ function App() {
                     )}
                     {isAdmin && (
                       <div className="message-actions">
+                        {message.senderId === user?.id && message.text && (
+                          <button
+                            className="reply-button"
+                            type="button"
+                            onClick={() => startEditingMessage(message)}
+                            disabled={clearingChat || sending || Boolean(deletingMessageId) || Boolean(savingEditId)}
+                          >
+                            Edit
+                          </button>
+                        )}
                         {message.senderId !== "admin" && (
                           <>
                             <button
                               className="reply-button"
                               type="button"
                               onClick={() => setReplyingTo(message)}
-                              disabled={clearingChat || sending || Boolean(deletingMessageId)}
+                              disabled={clearingChat || sending || Boolean(deletingMessageId) || Boolean(savingEditId)}
                             >
                               Balas
                             </button>
@@ -798,19 +1191,29 @@ function App() {
                                 ["requested", "accepted", "active"].includes(item.status)
                               ));
                               return (
-                                <button
-                                  className="camera-request-button"
-                                  type="button"
-                                  disabled={Boolean(existingSession) || anotherSessionActive || Boolean(cameraRequestingUserId)}
-                                  onClick={() => requestCamera(message.senderId)}
-                                >
-                                  {cameraRequestingUserId === message.senderId
-                                    ? "Mengirim permintaan..."
-                                    : existingSession
-                                      ? existingSession.status === "requested" ? "Menunggu persetujuan kamera" : "Sesi kamera aktif"
-                                      : "Minta kamera depan"}
-                                </button>
-                                  );
+                                <>
+                                  <button
+                                    className="camera-request-button"
+                                    type="button"
+                                    disabled={Boolean(existingSession) || anotherSessionActive || Boolean(cameraRequestingUserId)}
+                                    onClick={() => requestCamera(message.senderId, "call")}
+                                  >
+                                    {cameraRequestingUserId === message.senderId
+                                      ? "Memanggil..."
+                                      : existingSession
+                                        ? existingSession.status === "requested" ? "Menunggu persetujuan" : "Sesi sedang aktif"
+                                        : "Video call"}
+                                  </button>
+                                  <button
+                                    className="camera-request-button"
+                                    type="button"
+                                    disabled={Boolean(existingSession) || anotherSessionActive || Boolean(cameraRequestingUserId)}
+                                    onClick={() => requestCamera(message.senderId)}
+                                  >
+                                    {existingSession ? "Sesi sedang aktif" : "Minta kamera depan"}
+                                  </button>
+                                </>
+                              );
                             })()}
                           </>
                         )}
@@ -818,7 +1221,7 @@ function App() {
                           className="delete-message-button"
                           type="button"
                           onClick={() => deleteMessage(message)}
-                          disabled={clearingChat || sending || Boolean(deletingMessageId)}
+                          disabled={clearingChat || sending || Boolean(deletingMessageId) || Boolean(savingEditId)}
                         >
                           {deletingMessageId === message.id ? "Menghapus..." : "Hapus"}
                         </button>
@@ -844,6 +1247,16 @@ function App() {
                 </div>
               )}
               <form className="message-form" onSubmit={sendMessage}>
+                <button
+                  className="sticker-button"
+                  type="button"
+                  aria-label="Buka koleksi stiker"
+                  title="Stiker"
+                  disabled={sending || preparingImage || clearingChat}
+                  onClick={openStickerPicker}
+                >
+                  ☺
+                </button>
                 <label className="photo-button" aria-label="Pilih foto">
                   <span aria-hidden="true">＋</span>
                   <input
@@ -910,6 +1323,272 @@ function App() {
               {loginError && <p className="form-error" role="alert">{loginError}</p>}
               <button className="primary-button modal-submit" type="submit">{authMode === "admin" ? "Masuk admin" : "Masuk ke chat"} <span aria-hidden="true">→</span></button>
             </form>
+          </section>
+        </div>
+      )}
+
+      {showStickerPicker && (
+        <div
+          className="modal-backdrop sticker-picker-backdrop"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !stickerWorking) setShowStickerPicker(false);
+          }}
+        >
+          <section className="sticker-picker" role="dialog" aria-modal="true" aria-labelledby="sticker-picker-title">
+            <div className="sticker-picker-heading">
+              <div>
+                <strong id="sticker-picker-title">Stiker</strong>
+                <small>Kirim stiker atau buat koleksi sendiri</small>
+              </div>
+              <button
+                type="button"
+                className="close-button"
+                onClick={() => setShowStickerPicker(false)}
+                aria-label="Tutup koleksi stiker"
+                disabled={stickerWorking}
+              >
+                ×
+              </button>
+            </div>
+            <div className="sticker-picker-tabs">
+              <button type="button" className={stickerTab === "collection" ? "active" : ""} onClick={() => setStickerTab("collection")}>
+                Koleksi
+              </button>
+              <button type="button" className={stickerTab === "create" ? "active" : ""} onClick={() => setStickerTab("create")}>
+                Buat stiker
+              </button>
+            </div>
+            {stickerError && <p className="form-error sticker-error" role="alert">{stickerError}</p>}
+            {stickerTab === "collection" ? (
+              <div className="sticker-picker-content">
+                <h3>Stiker cepat</h3>
+                <div className="sticker-emoji-grid">
+                  {STICKER_EMOJIS.map((emoji) => (
+                    <button
+                      key={emoji}
+                      type="button"
+                      aria-label={`Kirim stiker ${emoji}`}
+                      disabled={stickerWorking}
+                      onClick={() => {
+                        try {
+                          void sendStickerMessage({
+                            messageType: "sticker",
+                            imageData: makeEmojiStickerImage(emoji),
+                          });
+                        } catch (requestError) {
+                          setStickerError(requestError.message);
+                        }
+                      }}
+                    >
+                      {emoji}
+                    </button>
+                  ))}
+                </div>
+                <h3>Stiker saya <span>{customStickers.length}/50</span></h3>
+                {customStickers.length ? (
+                  <div className="custom-sticker-grid">
+                    {customStickers.map((sticker) => (
+                      <div className="custom-sticker-card" key={sticker.id}>
+                        <button
+                          type="button"
+                          className="custom-sticker-send"
+                          disabled={stickerWorking}
+                          onClick={() => sendStickerMessage({ stickerId: sticker.id, messageType: "sticker" })}
+                        >
+                          <img src={`/api/stickers/${sticker.id}/image`} alt="" loading="lazy" />
+                          <span>{sticker.name}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="custom-sticker-delete"
+                          aria-label={`Hapus stiker ${sticker.name}`}
+                          disabled={stickerWorking}
+                          onClick={() => deleteCustomSticker(sticker)}
+                        >
+                          ×
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="sticker-empty">Belum ada stiker pribadi. Buat stiker untuk menyimpannya di sini.</p>
+                )}
+              </div>
+            ) : (
+              <div className="sticker-creator">
+                <div className="sticker-creator-modes">
+                  <button
+                    type="button"
+                    className={stickerCreatorMode === "emoji" ? "active" : ""}
+                    onClick={() => {
+                      setStickerCreatorMode("emoji");
+                      setStickerPreview("");
+                      setStickerName("");
+                    }}
+                  >
+                    Emoji + teks
+                  </button>
+                  <button
+                    type="button"
+                    className={stickerCreatorMode === "photo" ? "active" : ""}
+                    onClick={() => {
+                      setStickerCreatorMode("photo");
+                      setStickerPreview("");
+                      setStickerName("");
+                    }}
+                  >
+                    Dari foto
+                  </button>
+                </div>
+                {stickerCreatorMode === "emoji" ? (
+                  <>
+                    <div className="sticker-emoji-grid creator-emoji-grid">
+                      {STICKER_EMOJIS.map((emoji) => (
+                        <button
+                          key={emoji}
+                          type="button"
+                          className={stickerEmoji === emoji ? "selected" : ""}
+                          aria-pressed={stickerEmoji === emoji}
+                          onClick={() => setStickerEmoji(emoji)}
+                        >
+                          {emoji}
+                        </button>
+                      ))}
+                    </div>
+                    <label className="sticker-field">
+                      Teks pada stiker (opsional)
+                      <input
+                        value={stickerCaption}
+                        onChange={(event) => setStickerCaption(event.target.value)}
+                        maxLength={30}
+                        placeholder="Contoh: Semangat!"
+                      />
+                    </label>
+                  </>
+                ) : (
+                  <>
+                    <input
+                      ref={stickerFileRef}
+                      className="sticker-file-input"
+                      type="file"
+                      accept="image/*"
+                      aria-label="Pilih foto untuk stiker"
+                      onChange={handleStickerFileSelection}
+                    />
+                    <button
+                      type="button"
+                      className="sticker-upload-button"
+                      disabled={stickerWorking}
+                      onClick={() => stickerFileRef.current?.click()}
+                    >
+                      {stickerPreview ? "Pilih foto lain" : "Pilih foto dari perangkat"}
+                    </button>
+                    <small className="sticker-hint">Foto akan dipotong menjadi persegi.</small>
+                  </>
+                )}
+                <label className="sticker-field">
+                  Nama stiker
+                  <input
+                    value={stickerName}
+                    onChange={(event) => setStickerName(event.target.value)}
+                    maxLength={40}
+                    placeholder="Nama untuk koleksi"
+                  />
+                </label>
+                {stickerPreview && <img className="sticker-preview" src={stickerPreview} alt="Pratinjau stiker" />}
+                <button
+                  type="button"
+                  className="primary-button sticker-save-button"
+                  disabled={!stickerPreview || stickerWorking}
+                  onClick={saveAndSendSticker}
+                >
+                  {stickerWorking ? "Menyimpan..." : "Simpan & kirim stiker"}
+                </button>
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {page === "chat" && showPhotoGallery && (
+        <div
+          className="modal-backdrop photo-gallery-backdrop"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setShowPhotoGallery(false);
+          }}
+        >
+          <section className="photo-gallery" role="dialog" aria-modal="true" aria-labelledby="photo-gallery-title">
+            <div className="photo-gallery-heading">
+              <div>
+                <strong id="photo-gallery-title">Foto ruang chat</strong>
+                <small>Foto dari semua akun yang masih tersimpan di chat</small>
+              </div>
+              <button
+                type="button"
+                className="close-button"
+                onClick={() => setShowPhotoGallery(false)}
+                aria-label="Tutup kumpulan foto"
+              >
+                ×
+              </button>
+            </div>
+            <div className="photo-gallery-content">
+              {photoGalleryError && <p className="form-error photo-gallery-error" role="alert">{photoGalleryError}</p>}
+              {photoGallery.length ? (
+                <div className="photo-gallery-grid">
+                  {photoGallery.map((photo) => (
+                    <button
+                      className="photo-gallery-item"
+                      key={photo.id}
+                      type="button"
+                      onClick={() => setViewingImageId(photo.id)}
+                      aria-label={`Buka foto dari ${photo.username}, tanggal ${new Date(photo.createdAt).toLocaleDateString("id-ID")}`}
+                    >
+                      <img src={`/api/messages/${photo.id}/image`} alt="" loading="lazy" />
+                      <time>{photo.username} · {new Date(photo.createdAt).toLocaleDateString("id-ID")}</time>
+                      {photo.text && <span>{photo.text}</span>}
+                    </button>
+                  ))}
+                </div>
+              ) : !photoGalleryLoading && !photoGalleryError ? (
+                <p className="photo-gallery-empty">Belum ada foto di ruang chat.</p>
+              ) : null}
+              {photoGalleryLoading && <p className="photo-gallery-status">Memuat foto...</p>}
+              {photoGalleryHasMore && !photoGalleryLoading && (
+                <button className="small-action photo-gallery-more" type="button" onClick={() => loadPhotoGallery()}>
+                  Muat foto lainnya
+                </button>
+              )}
+            </div>
+          </section>
+        </div>
+      )}
+
+      {viewingImageId && (
+        <div
+          className="modal-backdrop image-viewer-backdrop"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setViewingImageId(null);
+          }}
+        >
+          <section className="image-viewer" role="dialog" aria-modal="true" aria-label="Foto dalam pesan chat">
+            <button
+              type="button"
+              className="close-button"
+              onClick={() => setViewingImageId(null)}
+              aria-label="Tutup foto"
+              autoFocus
+            >
+              ×
+            </button>
+            <img
+              className="image-viewer-photo"
+              src={`/api/messages/${viewingImageId}/image`}
+              alt="Foto dalam pesan chat"
+            />
           </section>
         </div>
       )}

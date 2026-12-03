@@ -13,6 +13,7 @@ function publicSession(cameraSession) {
     id: cameraSession._id.toString(),
     targetUserId: cameraSession.targetUserId,
     username: cameraSession.username,
+    mode: cameraSession.mode || "camera",
     status: cameraSession.status,
     createdAt: cameraSession.createdAt,
   };
@@ -153,8 +154,8 @@ export default api(async (req, res) => {
   const action = body.action;
   const now = new Date();
 
-  if (action === "request") {
-    if (!isAdmin) return sendJson(res, 403, { error: "Hanya admin yang dapat meminta akses kamera." });
+  if (action === "request" || action === "call") {
+    if (!isAdmin) return sendJson(res, 403, { error: "Hanya admin yang dapat memulai sesi komunikasi." });
     if (typeof body.targetUserId !== "string" || !ObjectId.isValid(body.targetUserId)) {
       return sendJson(res, 400, { error: "Akun pengguna tidak valid." });
     }
@@ -176,6 +177,7 @@ export default api(async (req, res) => {
       adminId: session.userId,
       targetUserId: body.targetUserId,
       username: target.username,
+      mode: action === "call" ? "video" : "camera",
       status: "requested",
       signals: [],
       createdAt: now,

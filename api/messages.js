@@ -1,18 +1,20 @@
 import { ObjectId } from "mongodb";
 import { api, getCollections, getSession, methodNotAllowed, readBody, sendJson } from "../lib/server.js";
 
+const PHOTO_PAGE_SIZE = 30;
+
 export default api(async (req, res) => {
   const session = getSession(req);
   if (!session) return sendJson(res, 401, { error: "Silakan masuk terlebih dahulu." });
   const isAdmin = session.role === "admin";
-  if (isAdmin && !["GET", "POST", "DELETE"].includes(req.method)) {
+  if (isAdmin && !["GET", "POST", "PATCH", "DELETE"].includes(req.method)) {
     return sendJson(res, 403, { error: "Metode ini tidak diizinkan untuk admin." });
   }
   if (!isAdmin && (session.role !== "user" || !ObjectId.isValid(session.userId))) {
     return sendJson(res, 403, { error: "Akun ini tidak memiliki akses ke ruang chat." });
   }
 
-  const { messages, users } = await getCollections();
+  const { messages, users, stickers } = await getCollections();
   if (!isAdmin) {
     const account = await users.findOne(
       { _id: new ObjectId(session.userId) },
@@ -37,9 +39,83 @@ export default api(async (req, res) => {
     return sendJson(res, 200, { ok: true, deletedCount: result.deletedCount });
   }
 
+  if (req.method === "PATCH") {
+    const { messageId, text: rawText } = readBody(req);
+    if (typeof messageId !== "string" || !ObjectId.isValid(messageId)) {
+      return sendJson(res, 400, { error: "Pesan yang akan diedit tidak valid." });
+    }
+    if (typeof rawText !== "string") {
+      return sendJson(res, 400, { error: "Isi pesan tidak valid." });
+    }
+    const text = rawText.trim();
+    if (text.length > 1000) {
+      return sendJson(res, 400, { error: "Pesan harus terdiri dari maksimal 1000 karakter." });
+    }
+
+    const messageIdObject = new ObjectId(messageId);
+    const existing = await messages.findOne(
+      { _id: messageIdObject },
+      { projection: { senderId: 1, imageType: 1 } },
+    );
+    if (!existing) return sendJson(res, 404, { error: "Pesan tidak ditemukan." });
+    if (existing.senderId !== session.userId) {
+      return sendJson(res, 403, { error: "Anda hanya dapat mengedit pesan milik sendiri." });
+    }
+    if (!text && !existing.imageType) {
+      return sendJson(res, 400, { error: "Isi pesan tidak boleh kosong." });
+    }
+
+    const editedAt = new Date();
+    const result = await messages.updateOne(
+      { _id: messageIdObject, senderId: session.userId },
+      { $set: { text, editedAt } },
+    );
+    if (!result.matchedCount) return sendJson(res, 404, { error: "Pesan tidak ditemukan." });
+    return sendJson(res, 200, { message: { id: messageId, text, editedAt } });
+  }
+
   if (req.method === "GET") {
+    if (req.query.media === "photos") {
+      const photoFilter = {
+        imageType: "image/jpeg",
+        messageType: { $ne: "sticker" },
+      };
+      const before = typeof req.query.before === "string" ? req.query.before : "";
+      if (before) {
+        if (!ObjectId.isValid(before)) return sendJson(res, 400, { error: "Penanda halaman foto tidak valid." });
+        const cursor = await messages.findOne(
+          { ...photoFilter, _id: new ObjectId(before) },
+          { projection: { _id: 1, createdAt: 1 } },
+        );
+        if (!cursor) return sendJson(res, 400, { error: "Penanda halaman foto sudah tidak tersedia." });
+        photoFilter.$or = [
+          { createdAt: { $lt: cursor.createdAt } },
+          { createdAt: cursor.createdAt, _id: { $lt: cursor._id } },
+        ];
+      }
+
+      const result = await messages
+        .find(photoFilter, { projection: { createdAt: 1, text: 1 } })
+        .sort({ createdAt: -1, _id: -1 })
+        .limit(PHOTO_PAGE_SIZE + 1)
+        .toArray();
+      const hasMore = result.length > PHOTO_PAGE_SIZE;
+      const photos = result.slice(0, PHOTO_PAGE_SIZE);
+      return sendJson(res, 200, {
+        photos: photos.map((photo) => ({
+          id: photo._id.toString(),
+          username: photo.username,
+          text: photo.text,
+          createdAt: photo.createdAt,
+        })),
+        hasMore,
+        nextCursor: hasMore ? photos[photos.length - 1]._id.toString() : null,
+      });
+    }
+
     const query = messages
-      .find({}, { projection: { senderId: 1, username: 1, text: 1, imageType: 1, createdAt: 1, replyTo: 1, readBy: 1 } })
+      .find({}, { projection: { senderId: 1, username: 1,       text: 1,
+      username: 1, imageType: 1, messageType: 1, createdAt: 1, editedAt: 1, replyTo: 1, readBy: 1 } })
       .sort({ createdAt: -1, _id: -1 });
     if (!isAdmin) query.limit(50);
     const recent = await query.toArray();
@@ -60,26 +136,48 @@ export default api(async (req, res) => {
         username: message.username,
         text: message.text,
         imageType: message.imageType,
+        messageType: message.messageType,
         createdAt: message.createdAt,
+        editedAt: message.editedAt,
         replyTo: message.replyTo,
         isRead: (message.readBy || []).some((userId) => userId !== message.senderId),
       })),
     });
   }
 
-  if (req.method !== "POST") return methodNotAllowed(res, ["GET", "POST", "DELETE"]);
+  if (req.method !== "POST") return methodNotAllowed(res, ["GET", "POST", "PATCH", "DELETE"]);
 
-  const { text: rawText, imageData, replyToId } = readBody(req);
+  const { text: rawText, imageData, replyToId, messageType, stickerId } = readBody(req);
   const text = typeof rawText === "string" ? rawText.trim() : "";
   if (text.length > 1000) {
     return sendJson(res, 400, { error: "Pesan harus terdiri dari 1–1000 karakter." });
   }
-  if (!text && imageData === undefined) {
+  if (messageType !== undefined && messageType !== "sticker") {
+    return sendJson(res, 400, { error: "Jenis pesan tidak valid." });
+  }
+  if (!text && imageData === undefined && stickerId === undefined) {
     return sendJson(res, 400, { error: "Tulis pesan atau lampirkan foto." });
   }
 
   let image;
-  if (imageData !== undefined) {
+  if (stickerId !== undefined) {
+    if (
+      messageType !== "sticker" ||
+      typeof stickerId !== "string" ||
+      !ObjectId.isValid(stickerId) ||
+      imageData !== undefined
+    ) {
+      return sendJson(res, 400, { error: "Stiker yang dipilih tidak valid." });
+    }
+    const sticker = await stickers.findOne(
+      { _id: new ObjectId(stickerId), ownerId: session.userId },
+      { projection: { imageData: 1, imageType: 1 } },
+    );
+    if (!sticker || sticker.imageType !== "image/jpeg") {
+      return sendJson(res, 404, { error: "Stiker tidak ditemukan di koleksi Anda." });
+    }
+    image = { imageData: sticker.imageData, imageType: sticker.imageType };
+  } else if (imageData !== undefined) {
     const match = typeof imageData === "string" && imageData.length <= 1_400_000
       ? imageData.match(/^data:image\/jpeg;base64,([A-Za-z0-9+/]+={0,2})$/)
       : null;
@@ -92,6 +190,8 @@ export default api(async (req, res) => {
       return sendJson(res, 400, { error: "Format foto tidak valid." });
     }
     image = { imageData, imageType: "image/jpeg" };
+  } else if (messageType === "sticker") {
+    return sendJson(res, 400, { error: "Data stiker tidak tersedia." });
   }
 
   let replyTo;
@@ -101,13 +201,15 @@ export default api(async (req, res) => {
     }
     const repliedMessage = await messages.findOne(
       { _id: new ObjectId(replyToId) },
-      { projection: { username: 1, text: 1, imageType: 1 } },
+      { projection: { username: 1, text: 1, imageType: 1, messageType: 1 } },
     );
     if (!repliedMessage) return sendJson(res, 404, { error: "Pesan yang dibalas tidak ditemukan." });
     replyTo = {
       id: repliedMessage._id.toString(),
       username: repliedMessage.username,
-      text: repliedMessage.text || (repliedMessage.imageType ? "Foto" : ""),
+      text: repliedMessage.text || (repliedMessage.imageType
+        ? repliedMessage.messageType === "sticker" ? "Stiker" : "Foto"
+        : ""),
     };
   }
 
@@ -116,6 +218,7 @@ export default api(async (req, res) => {
     username: session.username,
     text,
     ...image,
+    ...(messageType === "sticker" ? { messageType: "sticker" } : {}),
     createdAt: new Date(),
     ...(replyTo ? { replyTo } : {}),
   };
@@ -127,6 +230,7 @@ export default api(async (req, res) => {
       username: message.username,
       text: message.text,
       imageType: message.imageType,
+      messageType: message.messageType,
       createdAt: message.createdAt,
       replyTo: message.replyTo,
     },
