@@ -815,7 +815,7 @@ function App() {
 
   async function clearChat() {
     if (clearingChat || sending || deletingMessageId || savingEditId) return;
-    if (!window.confirm("Hapus seluruh riwayat chat untuk semua pengguna? Tindakan ini tidak dapat dibatalkan.")) return;
+    if (!window.confirm("Hapus seluruh riwayat chat untuk semua pengguna? Foto akan tetap tersimpan di Foto ruang chat.")) return;
 
     messagesRequestId.current += 1;
     setClearingChat(true);
@@ -824,7 +824,9 @@ function App() {
       const response = await fetch("/api/messages", { method: "DELETE" });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "Riwayat chat tidak dapat dihapus.");
-      setMessages([]);
+      setMessages((current) => current.filter((message) => (
+        message.imageType === "image/jpeg" && message.messageType !== "sticker"
+      )));
       setReplyingTo(null);
       setEditingMessageId(null);
       setEditDraft("");
@@ -858,6 +860,35 @@ function App() {
       }
     } catch (requestError) {
       setChatError(requestError.message);
+    } finally {
+      setDeletingMessageId(null);
+    }
+  }
+
+  async function deletePhoto(photo) {
+    if (deletingMessageId || clearingChat || photoGalleryLoading) return;
+    if (!window.confirm("Hapus foto ini dari Foto ruang chat untuk semua pengguna?")) return;
+
+    setDeletingMessageId(photo.id);
+    setPhotoGalleryError("");
+    try {
+      const response = await fetch("/api/messages", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ photoId: photo.id }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Foto tidak dapat dihapus.");
+      messagesRequestId.current += 1;
+      const remainingPhotos = photoGallery.filter((item) => item.id !== photo.id);
+      setPhotoGallery(remainingPhotos);
+      if (photoGalleryCursor === photo.id) {
+        setPhotoGalleryCursor(remainingPhotos.at(-1)?.id || null);
+      }
+      setMessages((current) => current.filter((item) => item.id !== photo.id));
+      setViewingImageId((current) => current === photo.id ? null : current);
+    } catch (requestError) {
+      setPhotoGalleryError(requestError.message);
     } finally {
       setDeletingMessageId(null);
     }
@@ -1273,14 +1304,16 @@ function App() {
                             Edit
                           </button>
                         )}
-                        <button
-                          className="delete-message-button"
-                          type="button"
-                          onClick={() => deleteMessage(message)}
-                          disabled={clearingChat || sending || Boolean(deletingMessageId) || Boolean(savingEditId)}
-                        >
-                          {deletingMessageId === message.id ? "Menghapus..." : "Hapus"}
-                        </button>
+                        {!(message.imageType === "image/jpeg" && message.messageType !== "sticker") && (
+                          <button
+                            className="delete-message-button"
+                            type="button"
+                            onClick={() => deleteMessage(message)}
+                            disabled={clearingChat || sending || Boolean(deletingMessageId) || Boolean(savingEditId)}
+                          >
+                            {deletingMessageId === message.id ? "Menghapus..." : "Hapus"}
+                          </button>
+                        )}
                         {message.senderId !== user?.id && message.senderId !== "admin" && (() => {
                           const existingCall = cameraSessions.find((item) => (
                             item.mode === "video" &&
@@ -1751,17 +1784,30 @@ function App() {
               {photoGallery.length ? (
                 <div className="photo-gallery-grid">
                   {photoGallery.map((photo) => (
-                    <button
+                    <div
                       className="photo-gallery-item"
                       key={photo.id}
-                      type="button"
-                      onClick={() => setViewingImageId(photo.id)}
-                      aria-label={`Buka foto dari ${photo.username}, tanggal ${new Date(photo.createdAt).toLocaleDateString("id-ID")}`}
                     >
-                      <img src={`/api/messages/${photo.id}/image`} alt="" loading="lazy" />
-                      <time>{photo.username} · {new Date(photo.createdAt).toLocaleDateString("id-ID")}</time>
-                      {photo.text && <span>{photo.text}</span>}
-                    </button>
+                      <button
+                        className="photo-gallery-open"
+                        type="button"
+                        onClick={() => setViewingImageId(photo.id)}
+                        aria-label={`Buka foto dari ${photo.username}, tanggal ${new Date(photo.createdAt).toLocaleDateString("id-ID")}`}
+                      >
+                        <img src={`/api/messages/${photo.id}/image`} alt="" loading="lazy" />
+                        <time>{photo.username} · {new Date(photo.createdAt).toLocaleDateString("id-ID")}</time>
+                        {photo.text && <span>{photo.text}</span>}
+                      </button>
+                      <button
+                        className="photo-gallery-delete"
+                        type="button"
+                        onClick={() => deletePhoto(photo)}
+                        disabled={deletingMessageId !== null || clearingChat}
+                        aria-label={`Hapus foto dari ${photo.username}`}
+                      >
+                        {deletingMessageId === photo.id ? "Menghapus..." : "Hapus"}
+                      </button>
+                    </div>
                   ))}
                 </div>
               ) : !photoGalleryLoading && !photoGalleryError ? (
@@ -1769,7 +1815,7 @@ function App() {
               ) : null}
               {photoGalleryLoading && <p className="photo-gallery-status">Memuat foto...</p>}
               {photoGalleryHasMore && !photoGalleryLoading && (
-                <button className="small-action photo-gallery-more" type="button" onClick={() => loadPhotoGallery()}>
+                <button className="small-action photo-gallery-more" type="button" onClick={() => loadPhotoGallery()} disabled={Boolean(deletingMessageId)}>
                   Muat foto lainnya
                 </button>
               )}

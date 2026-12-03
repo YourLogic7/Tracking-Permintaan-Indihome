@@ -25,17 +25,42 @@ export default api(async (req, res) => {
     }
   }
   if (req.method === "DELETE") {
-    const { messageId } = readBody(req);
+    const { messageId, photoId } = readBody(req);
+    if (photoId !== undefined) {
+      if (typeof photoId !== "string" || !ObjectId.isValid(photoId)) {
+        return sendJson(res, 400, { error: "Foto yang akan dihapus tidak valid." });
+      }
+      const result = await messages.deleteOne({
+        _id: new ObjectId(photoId),
+        imageType: "image/jpeg",
+        messageType: { $ne: "sticker" },
+      });
+      if (!result.deletedCount) return sendJson(res, 404, { error: "Foto tidak ditemukan di Foto ruang chat." });
+      return sendJson(res, 200, { ok: true, deletedId: photoId });
+    }
     if (messageId !== undefined) {
       if (typeof messageId !== "string" || !ObjectId.isValid(messageId)) {
         return sendJson(res, 400, { error: "Pesan yang akan dihapus tidak valid." });
+      }
+      const message = await messages.findOne(
+        { _id: new ObjectId(messageId) },
+        { projection: { imageType: 1, messageType: 1 } },
+      );
+      if (!message) return sendJson(res, 404, { error: "Pesan tidak ditemukan." });
+      if (message.imageType === "image/jpeg" && message.messageType !== "sticker") {
+        return sendJson(res, 400, { error: "Foto hanya dapat dihapus dari Foto ruang chat." });
       }
       const result = await messages.deleteOne({ _id: new ObjectId(messageId) });
       if (!result.deletedCount) return sendJson(res, 404, { error: "Pesan tidak ditemukan." });
       return sendJson(res, 200, { ok: true, deletedId: messageId });
     }
 
-    const result = await messages.deleteMany({});
+    const result = await messages.deleteMany({
+      $or: [
+        { imageType: { $ne: "image/jpeg" } },
+        { messageType: "sticker" },
+      ],
+    });
     return sendJson(res, 200, { ok: true, deletedCount: result.deletedCount });
   }
 
