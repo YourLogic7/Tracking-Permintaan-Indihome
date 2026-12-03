@@ -19,7 +19,7 @@ export default api(async (req, res) => {
   if (!isAdmin) {
     account = await users.findOne(
       { _id: new ObjectId(session.userId) },
-      { projection: { _id: 1, authVersion: 1, chatClearedAt: 1 } },
+      { projection: { _id: 1, authVersion: 1 } },
     );
     if (!account || (account.authVersion || 0) !== session.authVersion) {
       return sendJson(res, 401, { error: "Sesi akun tidak lagi aktif. Silakan masuk kembali." });
@@ -57,12 +57,11 @@ export default api(async (req, res) => {
     }
 
     if (!isAdmin) {
-      const result = await users.updateOne(
-        { _id: new ObjectId(session.userId) },
-        { $set: { chatClearedAt: new Date() } },
+      await messages.updateMany(
+        { hiddenFromUsers: { $ne: true } },
+        { $set: { hiddenFromUsers: true } },
       );
-      if (!result.matchedCount) return sendJson(res, 401, { error: "Akun tidak ditemukan. Silakan masuk kembali." });
-      return sendJson(res, 200, { ok: true, clearedForUser: true });
+      return sendJson(res, 200, { ok: true, clearedForUsers: true });
     }
 
     await messages.updateMany(
@@ -153,9 +152,7 @@ export default api(async (req, res) => {
     }
 
     const messageFilter = { hiddenFromChat: { $ne: true } };
-    if (!isAdmin && account.chatClearedAt) {
-      messageFilter.createdAt = { $gt: account.chatClearedAt };
-    }
+    if (!isAdmin) messageFilter.hiddenFromUsers = { $ne: true };
     const query = messages
       .find(
         messageFilter,

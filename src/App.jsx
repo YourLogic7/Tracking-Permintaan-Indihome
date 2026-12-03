@@ -1012,7 +1012,7 @@ function App() {
     if (clearingChat || sending || deletingMessageId || savingEditId) return;
     const confirmation = isAdmin
       ? "Hapus riwayat pesan dari database untuk semua pengguna? Foto akan tetap tersimpan di Foto ruang chat."
-      : "Kosongkan ruang chat hanya untuk akun Anda? Pesan tetap dapat dibaca admin dan pengguna lain. Foto tetap tersedia di Foto ruang chat.";
+      : "Kosongkan ruang chat untuk semua pengguna? Pesan tetap tersimpan dan dapat dibaca admin. Foto tetap tersedia di Foto ruang chat.";
     if (!window.confirm(confirmation)) return;
 
     messagesRequestId.current += 1;
