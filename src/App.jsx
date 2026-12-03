@@ -182,6 +182,8 @@ function App() {
   const [user, setUser] = useState(null);
   const [sessionRestoring, setSessionRestoring] = useState(true);
   const [messages, setMessages] = useState([]);
+  const [presenceByUserId, setPresenceByUserId] = useState({});
+  const [presenceLoaded, setPresenceLoaded] = useState(false);
   const [cameraSessions, setCameraSessions] = useState([]);
   const [cameraRequestingUserId, setCameraRequestingUserId] = useState("");
   const [chatError, setChatError] = useState("");
@@ -242,6 +244,70 @@ function App() {
     document.documentElement.dataset.theme = darkMode ? "dark" : "light";
     localStorage.setItem("theme", darkMode ? "dark" : "light");
   }, [darkMode]);
+
+  useEffect(() => {
+    if (!user || user.role !== "user") return undefined;
+    let active = true;
+    async function sendHeartbeat() {
+      try {
+        const response = await fetch("/api/presence", { method: "POST" });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "Status aktif tidak dapat diperbarui.");
+      } catch (requestError) {
+        if (active) setChatError(requestError.message);
+      }
+    }
+    function handleVisibilityChange() {
+      if (document.visibilityState === "visible") void sendHeartbeat();
+    }
+    void sendHeartbeat();
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === "visible") void sendHeartbeat();
+    }, 15_000);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => {
+      active = false;
+      window.clearInterval(intervalId);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
+  }, [user?.id, user?.role]);
+
+  useEffect(() => {
+    if (page !== "chat" || !user) {
+      setPresenceLoaded(false);
+      setPresenceByUserId({});
+      return undefined;
+    }
+    let active = true;
+    setPresenceLoaded(false);
+    setPresenceByUserId({});
+    async function loadPresence() {
+      try {
+        const response = await fetch("/api/presence");
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "Status pengguna tidak dapat dimuat.");
+        if (active) {
+          setPresenceByUserId(Object.fromEntries(data.users.map((account) => [account.id, account.active])));
+          setPresenceLoaded(true);
+        }
+      } catch (requestError) {
+        if (active) setChatError(requestError.message);
+      }
+    }
+    function handleVisibilityChange() {
+      if (document.visibilityState === "visible") void loadPresence();
+    }
+    void loadPresence();
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === "visible") void loadPresence();
+    }, 15_000);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => {
+      active = false;
+      window.clearInterval(intervalId);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
+  }, [page, user?.id, user?.role]);
 
   useEffect(() => {
     if (!viewingImageId) return undefined;
@@ -1214,7 +1280,19 @@ function App() {
               <div className="messages" aria-live="polite">
                 {messages.map((message) => (
                   <div key={message.id} className={message.senderId === user?.id ? "message mine" : "message"}>
-                    {message.senderId !== user?.id && <strong className="message-author">{message.username}</strong>}
+                    {message.senderId !== user?.id && (
+                      <div className="message-author-line">
+                        <strong className="message-author">{message.username}</strong>
+                        {presenceLoaded && message.senderId !== "admin" && presenceByUserId[message.senderId] !== undefined && (
+                          <span
+                            className={`user-presence-dot${presenceByUserId[message.senderId] ? " is-active" : ""}`}
+                            role="img"
+                            aria-label={presenceByUserId[message.senderId] ? "Aktif" : "Tidak aktif"}
+                            title={presenceByUserId[message.senderId] ? "Aktif" : "Tidak aktif"}
+                          />
+                        )}
+                      </div>
+                    )}
                     {message.replyTo && (
                       <div className="message-reply-quote">
                         <strong>{message.replyTo.username}</strong>

@@ -158,7 +158,10 @@ h1, h2, p { margin-top: 0; }
 .message-reply-quote { display: grid; gap: 3px; margin-bottom: 8px; padding: 6px 8px; border-left: 2px solid var(--accent); border-radius: 3px; background: #f7f8fa; }
 .message-reply-quote strong, .replying-to strong { color: var(--accent); font-size: 10px; }
 .message-reply-quote span, .replying-to span { overflow: hidden; color: #748199; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
-.message-author { display: block; margin-bottom: 5px; color: var(--accent); font-size: 10px; }
+.message-author-line { display: flex; align-items: center; gap: 6px; margin-bottom: 5px; }
+.message-author { color: var(--accent); font-size: 10px; }
+.user-presence-dot { display: inline-block; width: 8px; height: 8px; flex: none; border-radius: 50%; background: #e53945; box-shadow: 0 0 0 2px #e5394520; }
+.user-presence-dot.is-active { background: #22a447; box-shadow: 0 0 0 2px #22a44720; }
 .message time { display: block; margin-top: 5px; color: #9ba6b5; text-align: right; font-size: 9px; }
 .message-read-status { display: block; margin-top: 3px; color: #748199; text-align: right; font-size: 9px; }
 .message-actions { display: flex; justify-content: flex-end; gap: 12px; margin-top: 5px; }
