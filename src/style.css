@@ -193,6 +193,7 @@ h1, h2, p { margin-top: 0; }
 .photo-button { font-size: 23px; }
 .sticker-button:disabled, .voice-button:disabled { cursor: not-allowed; opacity: .5; }
 .camera-button svg, .voice-button svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.7; }
+.voice-mic-icon { font-size: 19px; line-height: 1; }
 .voice-button.is-recording { color: #b91f2d; border-color: #efb8bd; background: #fff2f3; }
 .voice-button.is-recording svg rect { fill: currentColor; stroke: none; }
 .photo-button:hover, .camera-button:hover, .voice-button:hover { background: var(--accent-soft); }
