@@ -46,27 +46,10 @@ async function prepareChatImage(file) {
   }
 }
 
-function makeEmojiStickerImage(emoji, caption = "") {
-  const canvas = document.createElement("canvas");
-  canvas.width = 512;
-  canvas.height = 512;
-  const context = canvas.getContext("2d");
-  if (!context) throw new Error("Stiker tidak dapat dibuat di browser ini.");
-
-  context.fillStyle = "#fff";
-  context.fillRect(0, 0, canvas.width, canvas.height);
-  context.fillStyle = "#f1f5ff";
-  context.beginPath();
-  context.arc(256, 256, 226, 0, Math.PI * 2);
-  context.fill();
-  context.textAlign = "center";
-  context.textBaseline = "middle";
-  context.font = "220px system-ui, sans-serif";
-  context.fillText(emoji, 256, caption.trim() ? 214 : 256);
-
+function drawStickerCaption(context, caption, textSize, firstLineY, color) {
   const lines = [];
   let line = "";
-  context.font = "bold 34px system-ui, sans-serif";
+  context.font = `bold ${textSize}px system-ui, sans-serif`;
   for (const word of caption.trim().split(/\s+/).filter(Boolean)) {
     const candidate = line ? `${line} ${word}` : word;
     if (line && context.measureText(candidate).width > 410 && lines.length < 2) {
@@ -77,14 +60,49 @@ function makeEmojiStickerImage(emoji, caption = "") {
     }
   }
   if (line && lines.length < 2) lines.push(line);
-  context.fillStyle = "#263247";
+  context.fillStyle = color;
   lines.forEach((captionLine, index) => {
-    context.fillText(captionLine, 256, 350 + index * 42, 420);
+    context.fillText(captionLine, 256, firstLineY + index * (textSize + 8), 420);
   });
+}
+
+function stickerCaptionColor(backgroundColor) {
+  const channels = backgroundColor.match(/^#([0-9a-f]{6})$/i)?.[1];
+  if (!channels) return "#263247";
+  const [red, green, blue] = [0, 2, 4].map((offset) => Number.parseInt(channels.slice(offset, offset + 2), 16));
+  return (red * 0.299 + green * 0.587 + blue * 0.114) < 150 ? "#fff" : "#263247";
+}
+
+function makeEmojiStickerImage(emoji, caption = "", textSize = 34, backgroundMode = "circle", backgroundColor = "#f1f5ff") {
+  const canvas = document.createElement("canvas");
+  canvas.width = 512;
+  canvas.height = 512;
+  const context = canvas.getContext("2d");
+  if (!context) throw new Error("Stiker tidak dapat dibuat di browser ini.");
+
+  context.fillStyle = backgroundMode === "solid" ? backgroundColor : "#fff";
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  if (backgroundMode === "circle") {
+    context.fillStyle = backgroundColor;
+    context.beginPath();
+    context.arc(256, 256, 226, 0, Math.PI * 2);
+    context.fill();
+  }
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+  context.font = "220px system-ui, sans-serif";
+  context.fillText(emoji, 256, caption.trim() ? 190 : 256);
+  if (caption.trim()) drawStickerCaption(
+    context,
+    caption,
+    textSize,
+    350,
+    backgroundMode === "solid" ? stickerCaptionColor(backgroundColor) : "#263247",
+  );
   return canvas.toDataURL("image/jpeg", 0.9);
 }
 
-async function makePhotoStickerImage(file) {
+async function makePhotoStickerImage(file, caption = "", textSize = 34) {
   if (!file.type.startsWith("image/")) throw new Error("Pilih file gambar yang valid.");
   if (file.size > 15 * 1024 * 1024) throw new Error("Ukuran foto asli maksimal 15 MB.");
 
@@ -102,6 +120,13 @@ async function makePhotoStickerImage(file) {
     const sourceX = (bitmap.width - cropSize) / 2;
     const sourceY = (bitmap.height - cropSize) / 2;
     context.drawImage(bitmap, sourceX, sourceY, cropSize, cropSize, 0, 0, 512, 512);
+    if (caption.trim()) {
+      context.fillStyle = "rgba(0, 0, 0, 0.58)";
+      context.fillRect(0, 370, 512, 142);
+      context.textAlign = "center";
+      context.textBaseline = "middle";
+      drawStickerCaption(context, caption, textSize, 410, "#fff");
+    }
     return canvas.toDataURL("image/jpeg", 0.86);
   } finally {
     bitmap.close();
@@ -175,6 +200,10 @@ function App() {
   const [stickerCreatorMode, setStickerCreatorMode] = useState("emoji");
   const [stickerEmoji, setStickerEmoji] = useState("🙂");
   const [stickerCaption, setStickerCaption] = useState("");
+  const [stickerTextSize, setStickerTextSize] = useState(34);
+  const [stickerBackgroundMode, setStickerBackgroundMode] = useState("circle");
+  const [stickerBackgroundColor, setStickerBackgroundColor] = useState("#f1f5ff");
+  const [stickerPhotoFile, setStickerPhotoFile] = useState(null);
   const [stickerName, setStickerName] = useState("");
   const [stickerPreview, setStickerPreview] = useState("");
   const [customStickers, setCustomStickers] = useState([]);
@@ -255,11 +284,41 @@ function App() {
   useEffect(() => {
     if (!showStickerPicker || stickerTab !== "create" || stickerCreatorMode !== "emoji") return;
     try {
-      setStickerPreview(makeEmojiStickerImage(stickerEmoji, stickerCaption));
+      setStickerPreview(makeEmojiStickerImage(
+        stickerEmoji,
+        stickerCaption,
+        stickerTextSize,
+        stickerBackgroundMode,
+        stickerBackgroundColor,
+      ));
     } catch (requestError) {
       setStickerError(requestError.message);
     }
-  }, [showStickerPicker, stickerTab, stickerCreatorMode, stickerEmoji, stickerCaption]);
+  }, [
+    showStickerPicker,
+    stickerTab,
+    stickerCreatorMode,
+    stickerEmoji,
+    stickerCaption,
+    stickerTextSize,
+    stickerBackgroundMode,
+    stickerBackgroundColor,
+  ]);
+
+  useEffect(() => {
+    if (!showStickerPicker || stickerTab !== "create" || stickerCreatorMode !== "photo" || !stickerPhotoFile) return undefined;
+    let active = true;
+    makePhotoStickerImage(stickerPhotoFile, stickerCaption, stickerTextSize)
+      .then((imageData) => {
+        if (active) setStickerPreview(imageData);
+      })
+      .catch((requestError) => {
+        if (active) setStickerError(requestError.message);
+      });
+    return () => {
+      active = false;
+    };
+  }, [showStickerPicker, stickerTab, stickerCreatorMode, stickerPhotoFile, stickerCaption, stickerTextSize]);
 
   useEffect(() => {
     if (!cameraOpen) return undefined;
@@ -546,21 +605,14 @@ function App() {
     setShowStickerPicker(true);
   }
 
-  async function handleStickerFileSelection(event) {
+  function handleStickerFileSelection(event) {
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
-    setStickerWorking(true);
     setStickerError("");
-    try {
-      const imageData = await makePhotoStickerImage(file);
-      setStickerPreview(imageData);
-      setStickerName(file.name.replace(/\.[^.]+$/, "").slice(0, 40) || "Stiker foto");
-    } catch (requestError) {
-      setStickerError(requestError.message || "Foto tidak dapat dijadikan stiker.");
-    } finally {
-      setStickerWorking(false);
-    }
+    setStickerPreview("");
+    setStickerPhotoFile(file);
+    setStickerName(file.name.replace(/\.[^.]+$/, "").slice(0, 40) || "Stiker foto");
   }
 
   async function postStickerMessage(body) {
@@ -1428,6 +1480,7 @@ function App() {
                       setStickerCreatorMode("emoji");
                       setStickerPreview("");
                       setStickerName("");
+                      setStickerPhotoFile(null);
                     }}
                   >
                     Emoji + teks
@@ -1439,6 +1492,7 @@ function App() {
                       setStickerCreatorMode("photo");
                       setStickerPreview("");
                       setStickerName("");
+                      setStickerPhotoFile(null);
                     }}
                   >
                     Dari foto
@@ -1453,21 +1507,52 @@ function App() {
                           type="button"
                           className={stickerEmoji === emoji ? "selected" : ""}
                           aria-pressed={stickerEmoji === emoji}
-                          onClick={() => setStickerEmoji(emoji)}
+                          onClick={() => {
+                            setStickerEmoji(emoji);
+                            setStickerPreview("");
+                          }}
                         >
                           {emoji}
                         </button>
                       ))}
                     </div>
-                    <label className="sticker-field">
-                      Teks pada stiker (opsional)
-                      <input
-                        value={stickerCaption}
-                        onChange={(event) => setStickerCaption(event.target.value)}
-                        maxLength={30}
-                        placeholder="Contoh: Semangat!"
-                      />
-                    </label>
+                    <div className="sticker-background-options">
+                      <span>Latar</span>
+                      <button
+                        type="button"
+                        className={stickerBackgroundMode === "circle" ? "active" : ""}
+                        onClick={() => {
+                          setStickerBackgroundMode("circle");
+                          setStickerPreview("");
+                        }}
+                      >
+                        Lingkaran
+                      </button>
+                      <button
+                        type="button"
+                        className={stickerBackgroundMode === "solid" ? "active" : ""}
+                        onClick={() => {
+                          setStickerBackgroundMode("solid");
+                          setStickerPreview("");
+                        }}
+                      >
+                        Polos
+                      </button>
+                    </div>
+                    {stickerBackgroundMode === "solid" && (
+                      <label className="sticker-field">
+                        Warna latar
+                        <input
+                          className="sticker-color-input"
+                          type="color"
+                          value={stickerBackgroundColor}
+                          onChange={(event) => {
+                            setStickerBackgroundColor(event.target.value);
+                            setStickerPreview("");
+                          }}
+                        />
+                      </label>
+                    )}
                   </>
                 ) : (
                   <>
@@ -1490,6 +1575,33 @@ function App() {
                     <small className="sticker-hint">Foto akan dipotong menjadi persegi.</small>
                   </>
                 )}
+                <label className="sticker-field">
+                  Teks pada stiker (opsional)
+                  <input
+                    value={stickerCaption}
+                    onChange={(event) => {
+                      setStickerCaption(event.target.value);
+                      setStickerPreview("");
+                    }}
+                    maxLength={30}
+                    placeholder="Contoh: Semangat!"
+                  />
+                </label>
+                <label className="sticker-text-size">
+                  <span>Ukuran teks <strong>{stickerTextSize}px</strong></span>
+                  <input
+                    type="range"
+                    min="16"
+                    max="56"
+                    step="1"
+                    value={stickerTextSize}
+                    onChange={(event) => {
+                      setStickerTextSize(Number(event.target.value));
+                      setStickerPreview("");
+                    }}
+                    aria-label="Ukuran teks stiker"
+                  />
+                </label>
                 <label className="sticker-field">
                   Nama stiker
                   <input
