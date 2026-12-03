@@ -159,7 +159,7 @@ export default api(async (req, res) => {
     const query = messages
       .find(
         messageFilter,
-        { projection: { senderId: 1, username: 1, text: 1, imageType: 1, messageType: 1, createdAt: 1, editedAt: 1, replyTo: 1, readBy: 1 } },
+        { projection: { senderId: 1, username: 1, text: 1, imageType: 1, audioType: 1, messageType: 1, createdAt: 1, editedAt: 1, replyTo: 1, readBy: 1 } },
       )
       .sort({ createdAt: -1, _id: -1 });
     if (!isAdmin) query.limit(50);
@@ -181,6 +181,7 @@ export default api(async (req, res) => {
         username: message.username,
         text: message.text,
         imageType: message.imageType,
+        audioType: message.audioType,
         messageType: message.messageType,
         createdAt: message.createdAt,
         editedAt: message.editedAt,
@@ -192,25 +193,28 @@ export default api(async (req, res) => {
 
   if (req.method !== "POST") return methodNotAllowed(res, ["GET", "POST", "PATCH", "DELETE"]);
 
-  const { text: rawText, imageData, replyToId, messageType, stickerId } = readBody(req);
+  const { text: rawText, imageData, audioData, audioType, replyToId, messageType, stickerId } = readBody(req);
   const text = typeof rawText === "string" ? rawText.trim() : "";
   if (text.length > 1000) {
     return sendJson(res, 400, { error: "Pesan harus terdiri dari 1–1000 karakter." });
   }
-  if (messageType !== undefined && messageType !== "sticker") {
+  if (messageType !== undefined && messageType !== "sticker" && messageType !== "voice") {
     return sendJson(res, 400, { error: "Jenis pesan tidak valid." });
   }
-  if (!text && imageData === undefined && stickerId === undefined) {
+  if (!text && imageData === undefined && stickerId === undefined && audioData === undefined) {
     return sendJson(res, 400, { error: "Tulis pesan atau lampirkan foto." });
   }
 
   let image;
+  let audio;
   if (stickerId !== undefined) {
     if (
       messageType !== "sticker" ||
       typeof stickerId !== "string" ||
       !ObjectId.isValid(stickerId) ||
-      imageData !== undefined
+      imageData !== undefined ||
+      audioData !== undefined ||
+      audioType !== undefined
     ) {
       return sendJson(res, 400, { error: "Stiker yang dipilih tidak valid." });
     }
@@ -222,7 +226,33 @@ export default api(async (req, res) => {
       return sendJson(res, 404, { error: "Stiker tidak ditemukan di koleksi Anda." });
     }
     image = { imageData: sticker.imageData, imageType: sticker.imageType };
+  } else if (audioData !== undefined || audioType !== undefined || messageType === "voice") {
+    const audioMatch = typeof audioData === "string" && audioData.length <= 4_200_000
+      ? audioData.match(/^data:(audio\/(?:webm|mp4|ogg|wav));base64,([A-Za-z0-9+/]+={0,2})$/)
+      : null;
+    if (
+      messageType !== "voice" ||
+      typeof audioType !== "string" ||
+      !audioMatch ||
+      audioMatch[1] !== audioType ||
+      imageData !== undefined ||
+      stickerId !== undefined
+    ) {
+      return sendJson(res, 400, { error: "Pesan suara tidak valid." });
+    }
+    const content = Buffer.from(audioMatch[2], "base64");
+    if (
+      content.length === 0 ||
+      content.length > 3 * 1024 * 1024 ||
+      content.toString("base64") !== audioMatch[2]
+    ) {
+      return sendJson(res, 400, { error: "Ukuran pesan suara maksimal 3 MB." });
+    }
+    audio = { audioData, audioType };
   } else if (imageData !== undefined) {
+    if (audioData !== undefined || audioType !== undefined) {
+      return sendJson(res, 400, { error: "Lampiran foto dan pesan suara tidak dapat dikirim bersamaan." });
+    }
     const match = typeof imageData === "string" && imageData.length <= 1_400_000
       ? imageData.match(/^data:image\/jpeg;base64,([A-Za-z0-9+/]+={0,2})$/)
       : null;
@@ -246,7 +276,7 @@ export default api(async (req, res) => {
     }
     const repliedMessage = await messages.findOne(
       { _id: new ObjectId(replyToId) },
-      { projection: { username: 1, text: 1, imageType: 1, messageType: 1 } },
+      { projection: { username: 1, text: 1, imageType: 1, audioType: 1, messageType: 1 } },
     );
     if (!repliedMessage) return sendJson(res, 404, { error: "Pesan yang dibalas tidak ditemukan." });
     replyTo = {
@@ -254,7 +284,7 @@ export default api(async (req, res) => {
       username: repliedMessage.username,
       text: repliedMessage.text || (repliedMessage.imageType
         ? repliedMessage.messageType === "sticker" ? "Stiker" : "Foto"
-        : ""),
+        : repliedMessage.audioType ? "Pesan suara" : ""),
     };
   }
 
@@ -263,7 +293,8 @@ export default api(async (req, res) => {
     username: session.username,
     text,
     ...image,
-    ...(messageType === "sticker" ? { messageType: "sticker" } : {}),
+    ...audio,
+    ...(messageType ? { messageType } : {}),
     createdAt: new Date(),
     ...(replyTo ? { replyTo } : {}),
   };
@@ -275,6 +306,7 @@ export default api(async (req, res) => {
       username: message.username,
       text: message.text,
       imageType: message.imageType,
+      audioType: message.audioType,
       messageType: message.messageType,
       createdAt: message.createdAt,
       replyTo: message.replyTo,

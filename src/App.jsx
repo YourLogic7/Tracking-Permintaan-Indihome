@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import CameraSession from "./CameraSession.jsx";
 
 const MAX_CHAT_IMAGE_BYTES = 1024 * 1024;
+const MAX_VOICE_NOTE_BYTES = 3 * 1024 * 1024;
 const STICKER_EMOJIS = ["😂", "😍", "🥰", "😊", "😎", "😭", "🤔", "😮", "👍", "👎", "🙏", "👏", "🎉", "❤️", "🔥", "💯"];
 
 async function prepareChatImage(file) {
@@ -191,6 +192,10 @@ function App() {
   const [savingStickerMessageId, setSavingStickerMessageId] = useState(null);
   const [draft, setDraft] = useState("");
   const [chatImage, setChatImage] = useState("");
+  const [voiceNote, setVoiceNote] = useState(null);
+  const [voiceRecording, setVoiceRecording] = useState(false);
+  const [voiceRecordingSeconds, setVoiceRecordingSeconds] = useState(0);
+  const [preparingVoice, setPreparingVoice] = useState(false);
   const [preparingImage, setPreparingImage] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [cameraFacingMode, setCameraFacingMode] = useState("environment");
@@ -227,6 +232,10 @@ function App() {
   const dismissedCameraSessionIds = useRef(new Set());
   const cameraVideoRef = useRef(null);
   const cameraStreamRef = useRef(null);
+  const voiceRecorderRef = useRef(null);
+  const voiceStreamRef = useRef(null);
+  const voiceTimerRef = useRef(null);
+  const voiceStartedAtRef = useRef(0);
   const stickerFileRef = useRef(null);
   const [accounts, setAccounts] = useState([]);
   const [accountsLoaded, setAccountsLoaded] = useState(false);
@@ -244,6 +253,12 @@ function App() {
     document.documentElement.dataset.theme = darkMode ? "dark" : "light";
     localStorage.setItem("theme", darkMode ? "dark" : "light");
   }, [darkMode]);
+
+  useEffect(() => () => {
+    if (voiceTimerRef.current) window.clearInterval(voiceTimerRef.current);
+    if (voiceRecorderRef.current?.state === "recording") voiceRecorderRef.current.stop();
+    voiceStreamRef.current?.getTracks().forEach((track) => track.stop());
+  }, []);
 
   useEffect(() => {
     if (!user || user.role !== "user") return undefined;
@@ -660,6 +675,7 @@ function App() {
     setChatError("");
     try {
       setChatImage(await prepareChatImage(file));
+      setVoiceNote(null);
     } catch (requestError) {
       setChatError(requestError.message || "Foto tidak dapat diproses.");
     } finally {
@@ -671,6 +687,117 @@ function App() {
     const file = event.target.files?.[0];
     event.target.value = "";
     await processChatImage(file);
+  }
+
+  function handleChatPaste(event) {
+    const imageItem = Array.from(event.clipboardData?.items || [])
+      .find((item) => item.type.startsWith("image/"));
+    const file = imageItem?.getAsFile();
+    if (!file) return;
+    event.preventDefault();
+    if (voiceRecording || preparingVoice) {
+      setChatError("Hentikan rekaman suara sebelum menempelkan foto.");
+      return;
+    }
+    void processChatImage(file);
+  }
+
+  function stopVoiceRecording() {
+    const recorder = voiceRecorderRef.current;
+    if (voiceTimerRef.current) {
+      window.clearInterval(voiceTimerRef.current);
+      voiceTimerRef.current = null;
+    }
+    if (recorder?.state === "recording") {
+      setPreparingVoice(true);
+      recorder.stop();
+      setVoiceRecording(false);
+    }
+  }
+
+  async function startVoiceRecording() {
+    if (voiceRecording || sending || preparingImage || clearingChat || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+        setChatError("Perekaman pesan suara tidak didukung browser ini.");
+      }
+      return;
+    }
+    let stream;
+    try {
+      setChatError("");
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const recordingTypes = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus", "audio/ogg"];
+      const mimeType = recordingTypes.find((type) => MediaRecorder.isTypeSupported(type));
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      const audioType = (recorder.mimeType || mimeType || "audio/webm").split(";")[0].toLowerCase();
+      if (!["audio/webm", "audio/mp4", "audio/ogg", "audio/wav"].includes(audioType)) {
+        stream.getTracks().forEach((track) => track.stop());
+        setChatError("Format rekaman suara tidak didukung.");
+        return;
+      }
+      const chunks = [];
+      voiceStreamRef.current = stream;
+      voiceRecorderRef.current = recorder;
+      recorder.ondataavailable = (event) => {
+        if (event.data.size) chunks.push(event.data);
+      };
+      recorder.onstop = () => {
+        stream.getTracks().forEach((track) => track.stop());
+        voiceStreamRef.current = null;
+        voiceRecorderRef.current = null;
+        setVoiceRecording(false);
+        setVoiceRecordingSeconds(0);
+        setPreparingVoice(true);
+        const blob = new Blob(chunks, { type: audioType });
+        if (!blob.size) {
+          setChatError("Pesan suara kosong. Coba rekam kembali.");
+          setPreparingVoice(false);
+          return;
+        }
+        if (blob.size > MAX_VOICE_NOTE_BYTES) {
+          setChatError("Ukuran pesan suara maksimal 3 MB.");
+          setPreparingVoice(false);
+          return;
+        }
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (typeof reader.result !== "string") {
+            setChatError("Pesan suara tidak dapat dibaca.");
+            setPreparingVoice(false);
+            return;
+          }
+          const base64 = reader.result.split(",")[1];
+          if (!base64) {
+            setChatError("Pesan suara tidak dapat dibaca.");
+            setPreparingVoice(false);
+            return;
+          }
+          setVoiceNote({ audioData: `data:${audioType};base64,${base64}`, audioType });
+          setChatImage("");
+          setPreparingVoice(false);
+        };
+        reader.onerror = () => {
+          setChatError("Pesan suara tidak dapat dibaca.");
+          setPreparingVoice(false);
+        };
+        reader.readAsDataURL(blob);
+      };
+      recorder.onerror = () => {
+        setChatError("Perekaman pesan suara gagal. Coba lagi.");
+        stopVoiceRecording();
+      };
+      recorder.start();
+      voiceStartedAtRef.current = Date.now();
+      setVoiceRecording(true);
+      setVoiceRecordingSeconds(0);
+      voiceTimerRef.current = window.setInterval(() => {
+        const elapsed = Math.floor((Date.now() - voiceStartedAtRef.current) / 1000);
+        setVoiceRecordingSeconds(elapsed);
+      }, 1000);
+    } catch (requestError) {
+      stream?.getTracks().forEach((track) => track.stop());
+      setChatError(requestError.message || "Mikrofon tidak dapat diakses.");
+    }
   }
 
   function openStickerPicker() {
@@ -853,7 +980,7 @@ function App() {
   async function sendMessage(event) {
     event.preventDefault();
     const text = draft.trim();
-    if ((!text && !chatImage) || sending || preparingImage || clearingChat || deletingMessageId) return;
+    if ((!text && !chatImage && !voiceNote) || sending || preparingImage || preparingVoice || voiceRecording || clearingChat || deletingMessageId) return;
     setSending(true);
     setChatError("");
     try {
@@ -863,6 +990,7 @@ function App() {
         body: JSON.stringify({
           text,
           ...(chatImage ? { imageData: chatImage } : {}),
+          ...(voiceNote ? { audioData: voiceNote.audioData, audioType: voiceNote.audioType, messageType: "voice" } : {}),
           ...(replyingTo ? { replyToId: replyingTo.id } : {}),
         }),
       });
@@ -871,6 +999,7 @@ function App() {
       setMessages((current) => [...current, data.message]);
       setDraft("");
       setChatImage("");
+      setVoiceNote(null);
       setReplyingTo(null);
     } catch (requestError) {
       setChatError(requestError.message);
@@ -1328,6 +1457,15 @@ function App() {
                         Foto terlampir · Klik untuk melihat
                       </button>
                     )}
+                    {message.audioType && message.messageType === "voice" && (
+                      <audio
+                        className="message-voice-note"
+                        controls
+                        preload="metadata"
+                        src={`/api/messages/${message.id}/audio`}
+                        aria-label={`Pesan suara dari ${message.username}`}
+                      />
+                    )}
                     {editingMessageId === message.id ? (
                       <form className="message-edit-form" onSubmit={(event) => saveEditedMessage(event, message)}>
                         <textarea
@@ -1487,13 +1625,19 @@ function App() {
                   <button type="button" onClick={() => setChatImage("")} aria-label="Hapus foto">×</button>
                 </div>
               )}
-              <form className="message-form" onSubmit={sendMessage}>
+              {voiceNote && (
+                <div className="chat-voice-preview">
+                  <audio controls src={voiceNote.audioData} aria-label="Pratinjau pesan suara" />
+                  <button type="button" onClick={() => setVoiceNote(null)} aria-label="Hapus pesan suara">×</button>
+                </div>
+              )}
+              <form className="message-form" onSubmit={sendMessage} onPaste={handleChatPaste}>
                 <button
                   className="sticker-button"
                   type="button"
                   aria-label="Buka koleksi stiker"
                   title="Stiker"
-                  disabled={sending || preparingImage || clearingChat}
+                  disabled={sending || preparingImage || preparingVoice || voiceRecording || clearingChat}
                   onClick={openStickerPicker}
                 >
                   ☺
@@ -1504,7 +1648,7 @@ function App() {
                     type="file"
                     accept="image/*"
                     aria-label="Pilih foto untuk dikirim"
-                    disabled={sending || preparingImage || clearingChat}
+                    disabled={sending || preparingImage || preparingVoice || voiceRecording || clearingChat}
                     onChange={handleImageSelection}
                   />
                 </label>
@@ -1513,7 +1657,7 @@ function App() {
                   type="button"
                   aria-label="Buka kamera"
                   title="Buka kamera"
-                  disabled={sending || preparingImage || clearingChat}
+                  disabled={sending || preparingImage || preparingVoice || voiceRecording || clearingChat}
                   onClick={() => {
                     setCameraFacingMode("environment");
                     setCameraOpen(true);
@@ -1524,14 +1668,36 @@ function App() {
                     <circle cx="12" cy="13" r="3.5" />
                   </svg>
                 </button>
+                <button
+                  className={`voice-button${voiceRecording ? " is-recording" : ""}`}
+                  type="button"
+                  aria-label={voiceRecording ? "Hentikan rekaman suara" : "Rekam pesan suara"}
+                  title={voiceRecording ? "Hentikan rekaman suara" : "Rekam pesan suara"}
+                  disabled={sending || preparingImage || preparingVoice || clearingChat || Boolean(voiceNote && !voiceRecording) || Boolean(chatImage && !voiceRecording)}
+                  onClick={() => voiceRecording ? stopVoiceRecording() : void startVoiceRecording()}
+                >
+                  {voiceRecording ? (
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1" /></svg>
+                  ) : (
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                      <rect x="9" y="3" width="6" height="12" rx="3" />
+                      <path d="M5 11a7 7 0 0 0 14 0M12 18v3m-4 0h8" />
+                    </svg>
+                  )}
+                </button>
+                {voiceRecording && (
+                  <span className="voice-recording-status" role="status">
+                    {`${String(Math.floor(voiceRecordingSeconds / 60)).padStart(2, "0")}:${String(voiceRecordingSeconds % 60).padStart(2, "0")}`}
+                  </span>
+                )}
                 <input
                   aria-label="Tulis pesan"
-                  placeholder={preparingImage ? "Menyiapkan foto..." : "Tulis pesan..."}
+                  placeholder={preparingImage ? "Menyiapkan foto..." : preparingVoice ? "Menyiapkan pesan suara..." : "Tulis pesan..."}
                   value={draft}
                   onChange={(event) => setDraft(event.target.value)}
                   maxLength={1000}
                 />
-                <button className="send-button" type="submit" aria-label="Kirim pesan" disabled={sending || preparingImage || clearingChat || (!draft.trim() && !chatImage)}>↑</button>
+                <button className="send-button" type="submit" aria-label="Kirim pesan" disabled={sending || preparingImage || preparingVoice || voiceRecording || clearingChat || (!draft.trim() && !chatImage && !voiceNote)}>↑</button>
               </form>
             </div>
             <p className="chat-disclaimer">{isAdmin ? "Admin dapat menghapus satu pesan atau seluruh riwayat chat." : "Pesan disimpan di MongoDB. Percakapan diperbarui otomatis setiap beberapa detik."}</p>
